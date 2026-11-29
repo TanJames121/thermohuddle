@@ -701,7 +701,6 @@ def run_live(cfg: Config, simulated: bool = False):
     crowd = CrowdingOverride(cfg)
     temporal = TemporalFilter(cfg)
     fusion = Fusion(cfg)
-    trim = TrimManager(cfg)
     safety = SafetyRules(cfg)
     pid = PID(cfg)
     telemetry = Telemetry(cfg)
@@ -763,8 +762,6 @@ def run_live(cfg: Config, simulated: bool = False):
         pv = plant.step(pid.duty, 2.0) if plant else read_floor_temp_stub()
         nh3 = read_nh3_stub() if not simulated else 6.0 + 3 * math.sin(now / 900)
         safe = safety.evaluate(pv, nh3, now)
-        if safe["vent"]:
-            trim.note_fans(now)
         if simulated:
             pass  # camera loss n/a in sim
 
@@ -795,9 +792,13 @@ def run_live(cfg: Config, simulated: bool = False):
             telemetry.publish_event("state_change", {
                 "state": confirmed, "conf": round(conf, 3),
                 "behavior": ev["b"], "thermal": ev["t"]})
-        tr = trim.update(confirmed, now, conf=conf)
-        sp = base + tr
-        if safe["heater_ok"]:
+        # Camera/audio observations have no authority over the heat target.
+        sp = base
+        # Only the simulation has a paired floor and air source in this draft.
+        # A real installation requires fresh, validated readings from both.
+        air_c = plant.amb if simulated and plant else None
+        demo_air_ok = air_c is not None and math.isfinite(air_c) and air_c < 32.0
+        if thermal_ok and safe["heater_ok"] and demo_air_ok:
             duty = pid.update(sp, pv)
         else:
             pid.duty = 0.0
@@ -818,7 +819,9 @@ def run_live(cfg: Config, simulated: bool = False):
                 "floorT": round(pv, 1),
                 "setpoint": round(sp, 1),
                 "baseline": round(base, 2),
-                "trim": round(tr, 2),
+                "trim": 0.0,  # legacy telemetry field
+                "ambient_temp_c": air_c,
+                "air_check_permits_heat": demo_air_ok,
                 "duty": round(duty, 1),
                 "nh3": round(nh3, 1),
                 "state": confirmed,
