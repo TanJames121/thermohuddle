@@ -68,8 +68,11 @@ def main():
     parser.add_argument('--flock-size', type=int, default=20)
     parser.add_argument('--recheck-seconds', type=float, default=60)
     parser.add_argument('--temperature-limits', type=float, nargs=3, metavar=('FLOOR_LOW','FLOOR_HIGH','AIR_HIGH'))
+    parser.add_argument('--pi-probes', nargs=4, metavar=('A','B','C','D'), help='Pi 1-Wire ROM IDs in zone order')
     args = parser.parse_args()
-    from four_zone import ZoneMonitor, valid_temp
+    from four_zone import ZoneMonitor, valid_temp, probe_ids_valid, read_pi_probes
+    if args.pi_probes and not probe_ids_valid(args.pi_probes):
+        parser.error("supply four distinct 28- DS18B20 IDs in A B C D order")
     limits = args.temperature_limits
     if limits and (not all(map(valid_temp, limits)) or limits[0] >= limits[1]):
         parser.error('invalid temperature limits')
@@ -197,9 +200,15 @@ def main():
             packet = assemble_packet(detection, audio, assessment, now=captured_at,
                                      seq=frames + 1, boot_id=cfg.boot_id, cam_ok=cam_ok,
                                      sensors=sensors)
+            floors = read_pi_probes(args.pi_probes) if args.pi_probes else None
+            zone_sensors = esp32.latest() or {}
+            if floors is not None:
+                # Preserve valid floor readings if the separate air bridge is offline.
+                air = zone_sensors.get('ambient_temp_c') if zone_sensors.get('available') else None
+                zone_sensors = dict(available=True, floor_c=floors, ambient_temp_c=air)
             zones = monitor.update(detection['chicks'] if cam_ok else None,
                                    detection.get('vision', {}).get('aruco_mapped') is True,
-                                   esp32.latest(), limits, time.monotonic())
+                                   zone_sensors, limits, time.monotonic())
             packet['zones'] = zones
             active = set(zones['alerts'])
             for issue in sorted(active - previous_alerts):
