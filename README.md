@@ -5,7 +5,7 @@
 [![Vision & Audio](https://img.shields.io/badge/Models-YOLOv8n_%2B_Audio_Classifier-38bdf8?style=for-the-badge)](pipeline/ai_observer.py)
 [![Course](https://img.shields.io/badge/CpE_404-Capstone_Design_1-a78bfa?style=for-the-badge)](docs/ThermoHuddle_Research_Plan.md)
 
-**Edge AI smart brooder** — observes how day-old chicks *distribute themselves* across the floor, fuses spatial behavior with vocalization and environmental telemetry, and gently trims the heat lamp around an age-based schedule instead of trusting a single point-source air thermostat.
+**Automated temperature control and flock distribution monitoring.** The proposed heater follows an age schedule using four floor probes, with DHT22 air temperature as a cross-check. The camera reports flock positions and unusual gatherings. Camera and microphone observations cannot adjust the heater.
 
 > **Live Web App (No Install Required):** **https://tanjames121.github.io/thermohuddle/**
 > Installable as a Progressive Web App (PWA) on desktop, Android, and iOS.
@@ -95,10 +95,6 @@ Check the user service when running on demand: `systemctl --user status thermohu
 
 ---
 
-## Safety-First Cascade Architecture
+## Title-defense scope
 
-Five isolated services on the Raspberry Pi 5: `th-sensord` (safety-critical control, zero AI imports) · `th-visiond` · `th-audiod` · `th-brain` (cross-modal fusion + bounded trim) · `th-uplink` (MQTT/SQLite/Supabase).
-
-The classifier never drives the heater directly — it only adjusts a **±2 °C** trim on the age-based baseline (`34 → 29 °C` over 14 days), with a 10-minute dwell, `1 °C/h` rate limit, and fan blanking. Crowding (`>45%` max-cell fraction) is a deterministic rule outside the model with human acknowledgement, backed by a **KSD301 hardware over-temp cutoff**.
-
-Full details: **[`docs/ThermoHuddle_Overview.md`](docs/ThermoHuddle_Overview.md)** + **[`docs/ThermoHuddle_Build_Guide.md`](docs/ThermoHuddle_Build_Guide.md)**.
+The installed pilot reports observations. The dashboard demo illustrates a scheduled floor target and an independent air-temperature check. The demo air ceiling is an example, pending husbandry review. Real heating requires calibrated floor and air readings, fault testing and an independently verified hardware cutoff. Earlier design documents and presentation images describe an earlier behavioral-trim proposal.

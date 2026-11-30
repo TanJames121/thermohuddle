@@ -77,7 +77,12 @@ def parse_esp32_line(line: str, *, now: float) -> Optional[dict]:
     if type(mq137_do_alert) is not bool or type(fan_on) is not bool:
         return None
 
+    floors = data.get("floor_c")
+    extra = {}
+    if isinstance(floors, dict):
+        extra["floor_c"] = {z: _finite_number(floors.get(z), -40, 85) for z in "ABCD"}
     return {
+        **extra,
         "available": status in ("ok", "degraded"),
         "status": status,
         "ts": round(float(now), 3),

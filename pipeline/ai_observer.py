@@ -65,7 +65,21 @@ def main():
     parser.add_argument('--audio-device', default='snd_rpi_googlevoicehat_soundcar')
     parser.add_argument('--serial-port', default=None, help='ESP32 serial device (auto-detect if omitted)')
     parser.add_argument('--no-mqtt', action='store_true')
+    parser.add_argument('--flock-size', type=int, default=20)
+    parser.add_argument('--recheck-seconds', type=float, default=60)
+    parser.add_argument('--temperature-limits', type=float, nargs=3, metavar=('FLOOR_LOW','FLOOR_HIGH','AIR_HIGH'))
+    parser.add_argument('--pi-probes', nargs=4, metavar=('A','B','C','D'), help='Pi 1-Wire ROM IDs in zone order')
     args = parser.parse_args()
+    from four_zone import ZoneMonitor, valid_temp, probe_ids_valid, read_pi_probes
+    if args.pi_probes and not probe_ids_valid(args.pi_probes):
+        parser.error("supply four distinct 28- DS18B20 IDs in A B C D order")
+    limits = args.temperature_limits
+    if limits and (not all(map(valid_temp, limits)) or limits[0] >= limits[1]):
+        parser.error('invalid temperature limits')
+    if not 1 <= args.flock_size <= 1000 or not math.isfinite(args.recheck_seconds) or args.recheck_seconds <= 0:
+        parser.error('invalid flock size or recheck time')
+    monitor = ZoneMonitor(args.flock_size, args.recheck_seconds, max(30, 3 * args.interval))
+    previous_alerts = set()
     if args.frames < 0 or args.interval < .5 or not math.isfinite(args.interval):
         parser.error('invalid frame limit/interval')
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
@@ -186,6 +200,20 @@ def main():
             packet = assemble_packet(detection, audio, assessment, now=captured_at,
                                      seq=frames + 1, boot_id=cfg.boot_id, cam_ok=cam_ok,
                                      sensors=sensors)
+            floors = read_pi_probes(args.pi_probes) if args.pi_probes else None
+            zone_sensors = esp32.latest() or {}
+            if floors is not None:
+                # Preserve valid floor readings if the separate air bridge is offline.
+                air = zone_sensors.get('ambient_temp_c') if zone_sensors.get('available') else None
+                zone_sensors = dict(available=True, floor_c=floors, ambient_temp_c=air)
+            zones = monitor.update(detection['chicks'] if cam_ok else None,
+                                   detection.get('vision', {}).get('aruco_mapped') is True,
+                                   zone_sensors, limits, time.monotonic())
+            packet['zones'] = zones
+            active = set(zones['alerts'])
+            for issue in sorted(active - previous_alerts):
+                logging.warning('Inspect brooder: %s', issue)
+            previous_alerts = active
             packet_tmp = args.output.with_suffix(args.output.suffix + '.partial')
             packet_tmp.write_text(json.dumps(packet, allow_nan=False) + '\n')
             os.replace(packet_tmp, args.output)

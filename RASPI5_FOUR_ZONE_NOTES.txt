@@ -1,0 +1,26 @@
+ThermoHuddle | Raspberry Pi 5 four-zone bench pilot
+
+Python decides whether to request more heat using only four floor temperatures and one DHT22 air reading. AI only locates birds. The running observer writes a request, a dashboard inspection notice and a local log. Physical lamp actuation and phone push delivery are not implemented. The serial bridge currently supports FAN commands only. Never use the fan command for the heater.
+
+On the Pi, with your existing observer installation and models:
+git clone --branch proposal/temperature-control-flock-monitoring https://github.com/TanJames121/thermohuddle.git thermohuddle-zones
+cd thermohuddle-zones
+python3 -m py_compile pipeline/four_zone.py pipeline/ai_observer.py pipeline/esp32_sensor_bridge.py
+python3 pipeline/ai_observer.py --flock-size 20 --recheck-seconds 60 --frames 3 --no-mqtt --output tracking_latest.json
+Use your existing observer Python environment. Stop any existing observer before running a second copy. The project already expects thermohuddle_v3.py under ~/Desktop/Thesis or ~/Thesis, camera and audio checkpoints, and camera/mic dependencies. Remove --frames 3 for continuous use. Use the output path consumed by your local dashboard/bridge. Restart that bridge using its updated script for hosted readings.
+
+Physical mapping, viewed from the camera:
+A = marker 0 / upper left. B = 1 / upper right.
+C = 2 / lower left. D = 3 / lower right.
+One identified DS18B20 per quadrant; record each probe's ROM ID. Keep camera and marker orientation fixed. One DHT22 measures representative air at chick height, shielded from the lamp and direct fan stream.
+ESP32 firmware change still required if it only sends DHT22/gas: include "floor_c":{"A":31.1,"B":31.2,"C":31.3,"D":31.4} in each existing serial JSON packet. Numbers here illustrate packet format only. Report null on disconnect, invalid conversion or stale samples. Keep existing ambient_temp_c and status fields. Do not substitute a room reading for a floor probe.
+Supply --temperature-limits FLOOR_LOW FLOOR_HIGH AIR_HIGH using three numeric bench values for the chosen age approved for your trial. Without limits the output is unconfigured. With a missing probe or air reading it reports sensor fault. Any hot zone or high air inhibits heat. Otherwise a cold zone requests increased heat. Verify the next driver stage independently on a dummy load, including command expiry, current temperature limits and the independent cutoff, before connecting a real lamp.
+Camera rules: 15 visible out of 20 is incomplete visibility. It does not establish a pile. Counts require the ArUco floor mapping. Over 45% of known flock in a quadrant is a candidate flag. Persistent issues prompt inspection after the configured interval; sensor faults and excessive temperatures are immediate. The wait and occupancy threshold are pilot settings. Change flock size after removal or transfer.
+
+Alternative: connect the four floor probes to the Pi's configured 1-Wire bus.
+Keep DHT22 on the existing ESP32 bridge. Enable 1-Wire on the Pi, then list
+ls -d /sys/bus/w1/devices/28-*
+Identify each sensor before installation. Add --pi-probes ID_A ID_B ID_C ID_D
+to the observer command (replace IDs with the four actual device names).
+In this mode the ESP32 firmware needs no floor-probe change. If the air bridge
+or a zone probe is missing, the software cannot request a heat increase.

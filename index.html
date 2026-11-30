@@ -435,6 +435,8 @@
       <div class="model-controls" role="group" aria-label="Brooder view">
         <button id="view-orbit" type="button" aria-pressed="true">Orbit</button>
         <button id="view-plan" type="button" aria-pressed="false">Top</button>
+        <button id="view-front" type="button" aria-pressed="false">Front</button>
+        <button id="view-side" type="button" aria-pressed="false">Right</button>
         <button id="view-measure" type="button" aria-pressed="false">Dimensions</button>
       </div>
     </div>
@@ -466,7 +468,7 @@
         </div>
         <div class="chips legacy-controls">
           <div class="chip"><div class="k">baseline</div><div class="v" id="c-base">34.0°C</div></div>
-          <div class="chip" id="c-trimwrap"><div class="k">behavioral trim</div><div class="v" id="c-trim">+0.0°C</div></div>
+          <div class="chip" id="c-trimwrap"><div class="k">Air cross-check</div><div class="v" id="c-trim">—</div></div>
           <div class="chip" id="c-crowdwrap"><div class="k">crowding rule</div><div class="v" id="c-crowd">clear</div></div>
           <div class="chip" id="c-confwrap"><div class="k">cross-check conf</div><div class="v" id="c-conf">—</div></div>
         </div>
@@ -488,12 +490,13 @@
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></span><span class="sensor-name">Box mapping<small>ArUco 4x4 (IDs 0–3) · NoIR cam</small></span><span id="sensor-aruco-state" class="sensor-state">Awaiting 4 corners</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-thermo"/></svg></span><span class="sensor-name">Floor temperature<small>DS18B20 array</small></span><span id="sensor-floor-state" class="sensor-state">Not connected</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-air"/></svg></span><span class="sensor-name">Air &amp; humidity<small>DHT22 · ESP32</small></span><span id="sensor-dht-state" class="sensor-state">Not connected</span></div>
+          <div class="sensor-row"><span class="sensor-name">Four floor zones<small>A top left · B top right · C bottom left · D bottom right</small></span><span id="zone-values" aria-live="polite">Awaiting four-zone sample</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-leaf"/></svg></span><span class="sensor-name">Ammonia<small>MQ-137 · ADS1115</small></span><span id="sensor-mq-state" class="sensor-state">Not connected</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></span><span class="sensor-name">Exhaust fan relay<small>ESP32 GPIO 33</small></span><span id="sensor-fan-state" class="sensor-state">Not connected</span></div>
         </div><div class="pilot-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><p><strong>Observe. Don’t actuate.</strong> Thermal inputs are not installed. Heater and fan control are not enabled in this interface.</p></div></div>
         <div id="crowdcard">
           <div class="ct">⚠ CROWDING ALARM — acknowledge required</div>
-          <div class="cs">Alarm + ventilation burst + notification sent · re-alerts every 5 min until acknowledged.</div>
+          <div class="cs">Simulated flock alert · inspect a persistent gathering.</div>
         </div>
         <div id="distresscard">
           <div class="ct" id="distress-title">—</div>
@@ -526,7 +529,7 @@
           <div class="stat"><div class="v" id="an-min">—</div><div class="k">min °C</div></div>
           <div class="stat"><div class="v" id="an-max">—</div><div class="k">max °C</div></div>
           <div class="stat"><div class="v" id="an-comfy">—</div><div class="k">% in comfy</div></div>
-          <div class="stat"><div class="v" id="an-trims">—</div><div class="k">trim steps</div></div>
+          <div class="stat"><div class="v" id="an-trims">—</div><div class="k">camera heat commands</div></div>
           <div class="stat"><div class="v" id="an-alarms">—</div><div class="k">crowd alarms</div></div>
           <div class="stat"><div class="v" id="an-nh3">—</div><div class="k">nh₃ events</div></div>
           <div class="stat"><div class="v" id="an-uptime">—</div><div class="k">samples</div></div>
@@ -598,13 +601,13 @@
   </div>
 </div>
 
-<script src="pilot.js?v=23"></script>
+<script src="pilot.js?v=27"></script>
 <script src="cloud-feed.js?v=23"></script>
 <script>
 p5.disableFriendlyErrors = true;
 
 // ================= ENGINE (same logic as brooder_tracker, mobile skin) =================
-const CONFIG = { nChicks: 50, floor: 100, seed: 7 };
+const CONFIG = { nChicks: 20, floor: 100, seed: 7 };
 const STATES = {
   COMFY: { name: 'COMFORTABLE', col: '#22c55e', ink: '#15803d', darkInk: '#4ade80' },
   COLD:  { name: 'TOO COLD',    col: '#38bdf8', ink: '#0369a1', darkInk: '#7dd3fc' },
@@ -745,7 +748,7 @@ function updateSim() {
   sim.t++;
   // Camera/mic pilot must not manufacture thermal history or controller events.
   if (sim.forced === 'LIVE') return;
-  const prevClass = sim.classState, prevCrowd = sim.crowdActive, prevTrim = sim.trim;
+  const prevClass = sim.classState, prevCrowd = sim.crowdActive, prevDuty = sim.lampPWM;
 
   if (sim.mode === 'auto' && sim.forced !== 'LIVE') {
     sim.forced = AUTO_ORDER[Math.floor(sim.t / CYCLE_FRAMES) % AUTO_ORDER.length];
@@ -763,22 +766,26 @@ function updateSim() {
     // above the age baseline (otherwise the demo contradicts itself and the
     // fusion correctly reports a behavior/temperature conflict)
     const envLoad = { COMFY: 0, COLD: 4, HOT: -9.5, DRAFT: 2, CROWD: 0, LAMPFAIL: 0, AMMONIA: 0, LIVE: 0 }[sim.forced] || 0;
-    const trimStepFor = { COLD: +0.5, HOT: -0.5, DRAFT: +0.5, COMFY: 0.0 };
-    const step = trimStepFor[sim.classState] || 0.0;
-    if (sim.t % 40 === 0) sim.trim = constrain(sim.trim + step, -PLAN.trimLimit, PLAN.trimLimit);
-    sim.setpoint = sim.baseline + sim.trim;
-    if (sim.forced === 'LAMPFAIL') sim.lampPWM = lerp(sim.lampPWM, 0.08, 0.08);
-    else sim.lampPWM = constrain(sim.lampPWM + (sim.setpoint - sim.floorT) * 0.012, 0, 1);
+    // Illustrative air temperatures and ceiling for the demo only.
+    sim.airT = 26 - envLoad;
+    const offset = sim.forced === 'DRAFT' ? [-2, 0, 0, 1] : [-0.3, 0.1, 0.3, -0.1];
+    sim.demoFloors = offset.map(delta => sim.floorT + delta);
+    sim.airAllowsHeat = sim.airT < 32 && Math.max(...sim.demoFloors) < sim.baseline + 1;
+    sim.trim = 0;
+    sim.setpoint = sim.baseline;
+    if (!sim.airAllowsHeat) sim.lampPWM = 0;
+    else if (sim.forced === 'LAMPFAIL') sim.lampPWM = lerp(sim.lampPWM, 0.08, 0.08);
+    else sim.lampPWM = constrain(sim.lampPWM + (sim.setpoint - Math.min(...sim.demoFloors)) * 0.012, 0, 1);
     const eq = 26 + sim.lampPWM * 9 - envLoad;
     sim.floorT = lerp(sim.floorT, eq, 0.03);
   } else {
-    sim.setpoint = sim.baseline + sim.trim;
+    sim.setpoint = sim.baseline;
   }
 
   // crowding hard rule
   if (sim.stats) {
     const f = sim.stats.cellFrac;
-    if (f >= PLAN.crowdCellFrac) {
+    if (f > PLAN.crowdCellFrac) {
       if (!sim.crowdActive) sim.crowdStreak++;
       sim.crowdGrace = 0;
     } else if (f < PLAN.crowdCellFrac * 0.8) sim.crowdStreak = 0;
@@ -802,9 +809,9 @@ function updateSim() {
     if (sim.classState !== 'COMFY') CTRL.reset(sim.t);          // behavior change = detection
   }
   // actuation = a trim step actually applied (or LIVE duty jump)
-  if (sim.trim !== prevTrim && sim.classState !== 'COMFY') {
+  if (Math.abs(sim.lampPWM - prevDuty) > 0.005 && sim.classState !== 'COMFY') {
     const r = CTRL.noteActuation(sim.t);
-    if (r != null) LOGS.log('info', `actuation after ${r}s — trim ${sim.trim >= 0 ? '+' : ''}${sim.trim.toFixed(1)}°C`);
+    if (r != null) LOGS.log('info', `temperature response after ${r}s`);
   }
   // stabilization = floor temp back within ±0.5 °C of setpoint, held 5 s
   if (sim.classState !== 'COMFY') {
@@ -815,7 +822,7 @@ function updateSim() {
     }
   }
   if (sim.crowdActive && !prevCrowd)
-    LOGS.log('warn', `CROWDING ALARM — max cell ${(sim.stats.cellFrac*100).toFixed(0)}% · vent burst`);
+    LOGS.log('warn', `CROWDING ALARM — max cell ${(sim.stats.cellFrac*100).toFixed(0)}% · inspect flock`);
   else if (prevCrowd && !sim.crowdActive)
     LOGS.log('info', 'crowding alarm cleared (dispersal)');
   if (sim.nh3 >= PLAN.nh3Crit && sim.t % 60 === 0)
@@ -868,6 +875,8 @@ function classifyFromPositions(pts) {
   if (r.s === sim.classState) sim.holdTimer = 0; else sim.holdTimer++;
   if (sim.holdTimer > 45) { sim.classState = r.s; sim.holdTimer = 0; }
   sim.stats = r;
+  sim.zoneCounts = [0, 0, 0, 0];
+  for (const [x,z] of pts) sim.zoneCounts[2 * Number(z >= 0) + Number(x >= 0)]++;
 }
 
 function computeStatsPts(pts) {
@@ -885,7 +894,7 @@ function computeStatsPts(pts) {
   const nnd = nndSum / N;
   const expected = 0.5 * Math.sqrt(1.0 / N);
   const clarkEvans = (nnd / 100) / expected;
-  const G = 4, counts = new Array(G * G).fill(0);
+  const G = 2, counts = new Array(G * G).fill(0);
   for (const p of pts) {
     const gx = constrain(Math.floor((p[0] + 50) / 100 * G), 0, G - 1);
     const gz = constrain(Math.floor((p[1] + 50) / 100 * G), 0, G - 1);
@@ -923,6 +932,10 @@ function draw() {
 const $ = id => document.getElementById(id);
 function updateUI() {
   if (sim.forced === 'LIVE') { window.renderPilot(); return; }
+  if (sim.zoneCounts && sim.demoFloors) {
+    $('zone-values').textContent = Array.from('ABCD', (key, i) =>
+      key + ': ' + sim.zoneCounts[i] + ' visible / ' + sim.demoFloors[i].toFixed(1) + ' °C').join(' · ') + ' (simulated)';
+  }
   const r = sim.stats || { nnd: 0, entropyN: 0, cellFrac: 0, clarkEvans: 1 };
   const st = STATES[sim.classState] || STATES.COMFY;
   // banner
@@ -931,7 +944,7 @@ function updateUI() {
   $('sbdot').style.background = sim.crowdActive ? 'var(--red)' : st.col;
   $('sbdot').style.boxShadow = `0 0 0 4px ${sim.crowdActive ? 'rgba(220,0,20,.2)' : st.col + '40'}`;
   $('sbsub').textContent = (sim.forced === 'LIVE' ? 'LIVE · ' + liveDots.length + ' tracked · ' : '') +
-    'trim ' + (sim.trim >= 0 ? '+' : '') + sim.trim.toFixed(1) + '°C · duty ' + Math.round(sim.lampPWM*100) + '%';
+    'Scheduled target · duty ' + Math.round(sim.lampPWM*100) + '%';
   $('sbtemp').textContent = sim.floorT.toFixed(1) + '°';
   $('subtitle').textContent = 'Day ' + sim.day + ' · baseline ' + sim.baseline.toFixed(1) + '°C';
   // stats
@@ -944,9 +957,9 @@ function updateUI() {
   $('m-nh3').parentElement.classList.toggle('warn', sim.nh3 >= PLAN.nh3On);
   $('m-count').textContent = sim.forced === 'LIVE' ? liveDots.length : chicks.length;
   $('m-cell').textContent = (r.cellFrac * 100).toFixed(0) + '%';
-  $('m-cellwrap').classList.toggle('warn', r.cellFrac >= PLAN.crowdCellFrac);
+  $('m-cellwrap').classList.toggle('warn', r.cellFrac > PLAN.crowdCellFrac);
   $('c-base').textContent = sim.baseline.toFixed(1) + '°C';
-  $('c-trim').textContent = (sim.trim >= 0 ? '+' : '') + sim.trim.toFixed(1) + '°C';
+  $('c-trim').textContent = sim.forced === 'LIVE' ? 'Observation only' : (sim.airAllowsHeat ? 'Permits heat' : 'Heat inhibited');
   const cw = $('c-crowdwrap');
   if (sim.crowdActive) { cw.className = 'chip warn'; cw.querySelector('.v').textContent = 'ALARM'; }
   else if (sim.crowdStreak > 0) { cw.className = 'chip amber'; cw.querySelector('.v').textContent = 'streak ' + sim.crowdStreak + '/' + PLAN.crowdWindows; }
@@ -1092,13 +1105,13 @@ function stopFeed() {
 // ---- behavioral reasoning ("why are they doing this") ----
 const WHY = {
   COLD: { ico: 'COLD', t: 'Clustering under the lamp — too cold',
-    b: 'Chicks huddle to share body heat and shrink exposed surface. NND low + high center occupancy. The controller is raising the setpoint.' },
+    b: 'Chicks huddle to share body heat and shrink exposed surface. NND low + high center occupancy. The floor probes guide heating. The camera records the gathering.' },
   HOT: { ico: 'HOT', t: 'Spreading to the walls — too hot',
-    b: 'Chicks move apart and toward the coolest edges to shed heat; panting/wing-droop may appear. Occupancy entropy high, center empty. Setpoint is being trimmed down.' },
-  DRAFT: { ico: 'DRFT', t: 'Avoiding one side of the floor — draft detected',
+    b: 'Chicks move apart and toward the coolest edges to shed heat; panting/wing-droop may appear. Occupancy entropy high, center empty. The camera records the distribution.' },
+  DRAFT: { ico: 'DRFT', t: 'Avoiding one side of the floor — possible draft',
     b: 'Chicks vacate the drafty zone and pack on the leeward side; centroid is displaced. Check for gaps in the brooder wall or fan placement.' },
   CROWD: { ico: 'CRWD', t: 'Piling in one spot — smothering risk',
-    b: 'More than 45% of the flock in a single grid cell. Piling can suffocate chicks within minutes. Alarm + ventilation burst triggered; re-checks every 5 min.' },
+    b: 'Simulated high occupancy in a floor quadrant. A persistent gathering prompts inspection.' },
   LAMPFAIL: { ico: 'LAMP', t: 'Cold behavior despite high setpoint — heat source suspect',
     b: 'Floor temp is falling while the lamp duty is near 0. Behavior matches cold clumping, so the brain flags a lamp/relay fault rather than a setpoint issue.' },
   AMMONIA: { ico: 'NH3', t: 'Restless, avoiding the litter center — ammonia high',
@@ -1148,7 +1161,7 @@ function renderWhy() {
   // physical limit: HOT with the lamp already off → ambient itself is too warm
   if (sim.classState === 'HOT' && sim.lampPWM <= 0.05 && sim.floorT > sim.setpoint + 0.5) {
     w = { ico: 'LIM', t: 'Still hot with lamp at 0% — ambient limit',
-      b: 'The loop removed the lamp\'s heat but the brooder tracks outside air — trim cannot cool below ambient. Fans give convective relief only. Farmer actions: wet-sack evaporative cooling on the fan intake, shade the brooder, brood cooler hours.' };
+      b: 'The loop removed the lamp\'s heat but the brooder tracks outside air — the heater cannot cool below ambient. Fans give convective relief only. Farmer actions: wet-sack evaporative cooling on the fan intake, shade the brooder, brood cooler hours.' };
   }
   $('whyico').textContent = w.ico;
   $('whyt').textContent = w.t;
@@ -1470,7 +1483,7 @@ function renderAnalytics() {
   $('an-min').textContent = Math.min(...T).toFixed(1);
   $('an-max').textContent = Math.max(...T).toFixed(1);
   $('an-comfy').textContent = Math.round(S.filter(x=>x==='COMFY').length/S.length*100) + '%';
-  $('an-trims').textContent = countEvents('trims');
+  $('an-trims').textContent = '0';
   $('an-alarms').textContent = countEvents('alarms');
   $('an-nh3').textContent = countEvents('nh3');
   $('an-uptime').textContent = T.length;
@@ -1601,7 +1614,7 @@ function ingestTrackingJSON(txt) {
   const arr = d.chicks || d.positions || d;
   if (Array.isArray(arr) && (!arr.length || Array.isArray(arr[0]))) window.setChickPositions(arr, 'cam_ok' in d);
   if (isFinite(d.baseline)) sim.baseline = d.baseline;
-  if (isFinite(d.trim)) sim.trim = d.trim;
+  // Historical behavior offsets have no control authority.
   if (isFinite(d.day)) sim.day = d.day;
   if (isFinite(d.floorT)) sim.floorT = d.floorT;
   if (isFinite(d.setpoint)) sim.setpoint = d.setpoint;
@@ -1652,7 +1665,7 @@ window.connectMQTT = function(url, opts) {
         if (window.ingestEsp32Sensors) window.ingestEsp32Sensors(d);
       } else if (t.endsWith('inference/window')) {
         if (d.state) sim.classState = d.state;
-        if (isFinite(d.trim)) sim.trim = d.trim;
+        // Historical behavior offsets have no control authority.
         // Trained-model observation packets drive the same read-only pilot view.
         if (d.vision || d.assessment) ingestTrackingJSON(payload.toString());
       } else if (!t.endsWith('status')) ingestTrackingJSON(payload.toString());
