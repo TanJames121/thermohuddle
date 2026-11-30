@@ -766,12 +766,14 @@ function updateSim() {
     const envLoad = { COMFY: 0, COLD: 4, HOT: -9.5, DRAFT: 2, CROWD: 0, LAMPFAIL: 0, AMMONIA: 0, LIVE: 0 }[sim.forced] || 0;
     // Illustrative air temperatures and ceiling for the demo only.
     sim.airT = 26 - envLoad;
-    sim.airAllowsHeat = Number.isFinite(sim.airT) && sim.airT < 32;
+    const offset = sim.forced === 'DRAFT' ? [-2, 0, 0, 1] : [-0.3, 0.1, 0.3, -0.1];
+    sim.demoFloors = offset.map(delta => sim.floorT + delta);
+    sim.airAllowsHeat = sim.airT < 32 && Math.max(...sim.demoFloors) < sim.baseline + 1;
     sim.trim = 0;
     sim.setpoint = sim.baseline;
     if (!sim.airAllowsHeat) sim.lampPWM = 0;
     else if (sim.forced === 'LAMPFAIL') sim.lampPWM = lerp(sim.lampPWM, 0.08, 0.08);
-    else sim.lampPWM = constrain(sim.lampPWM + (sim.setpoint - sim.floorT) * 0.012, 0, 1);
+    else sim.lampPWM = constrain(sim.lampPWM + (sim.setpoint - Math.min(...sim.demoFloors)) * 0.012, 0, 1);
     const eq = 26 + sim.lampPWM * 9 - envLoad;
     sim.floorT = lerp(sim.floorT, eq, 0.03);
   } else {
@@ -781,7 +783,7 @@ function updateSim() {
   // crowding hard rule
   if (sim.stats) {
     const f = sim.stats.cellFrac;
-    if (f >= PLAN.crowdCellFrac) {
+    if (f > PLAN.crowdCellFrac) {
       if (!sim.crowdActive) sim.crowdStreak++;
       sim.crowdGrace = 0;
     } else if (f < PLAN.crowdCellFrac * 0.8) sim.crowdStreak = 0;
@@ -871,6 +873,8 @@ function classifyFromPositions(pts) {
   if (r.s === sim.classState) sim.holdTimer = 0; else sim.holdTimer++;
   if (sim.holdTimer > 45) { sim.classState = r.s; sim.holdTimer = 0; }
   sim.stats = r;
+  sim.zoneCounts = [0, 0, 0, 0];
+  for (const [x,z] of pts) sim.zoneCounts[2 * Number(z >= 0) + Number(x >= 0)]++;
 }
 
 function computeStatsPts(pts) {
@@ -888,7 +892,7 @@ function computeStatsPts(pts) {
   const nnd = nndSum / N;
   const expected = 0.5 * Math.sqrt(1.0 / N);
   const clarkEvans = (nnd / 100) / expected;
-  const G = 4, counts = new Array(G * G).fill(0);
+  const G = 2, counts = new Array(G * G).fill(0);
   for (const p of pts) {
     const gx = constrain(Math.floor((p[0] + 50) / 100 * G), 0, G - 1);
     const gz = constrain(Math.floor((p[1] + 50) / 100 * G), 0, G - 1);
@@ -926,6 +930,10 @@ function draw() {
 const $ = id => document.getElementById(id);
 function updateUI() {
   if (sim.forced === 'LIVE') { window.renderPilot(); return; }
+  if (sim.zoneCounts && sim.demoFloors) {
+    $('zone-values').textContent = Array.from('ABCD', (key, i) =>
+      key + ': ' + sim.zoneCounts[i] + ' visible / ' + sim.demoFloors[i].toFixed(1) + ' °C').join(' · ') + ' (simulated)';
+  }
   const r = sim.stats || { nnd: 0, entropyN: 0, cellFrac: 0, clarkEvans: 1 };
   const st = STATES[sim.classState] || STATES.COMFY;
   // banner
@@ -947,7 +955,7 @@ function updateUI() {
   $('m-nh3').parentElement.classList.toggle('warn', sim.nh3 >= PLAN.nh3On);
   $('m-count').textContent = sim.forced === 'LIVE' ? liveDots.length : chicks.length;
   $('m-cell').textContent = (r.cellFrac * 100).toFixed(0) + '%';
-  $('m-cellwrap').classList.toggle('warn', r.cellFrac >= PLAN.crowdCellFrac);
+  $('m-cellwrap').classList.toggle('warn', r.cellFrac > PLAN.crowdCellFrac);
   $('c-base').textContent = sim.baseline.toFixed(1) + '°C';
   $('c-trim').textContent = sim.forced === 'LIVE' ? 'Observation only' : (sim.airAllowsHeat ? 'Permits heat' : 'Heat inhibited');
   const cw = $('c-crowdwrap');
@@ -1101,7 +1109,7 @@ const WHY = {
   DRAFT: { ico: 'DRFT', t: 'Avoiding one side of the floor — possible draft',
     b: 'Chicks vacate the drafty zone and pack on the leeward side; centroid is displaced. Check for gaps in the brooder wall or fan placement.' },
   CROWD: { ico: 'CRWD', t: 'Piling in one spot — smothering risk',
-    b: 'More than 45% of the flock in a single grid cell. Piling can suffocate chicks within minutes. Alarm + ventilation burst triggered; re-checks every 5 min.' },
+    b: 'Simulated high occupancy in a floor quadrant. A persistent gathering prompts inspection.' },
   LAMPFAIL: { ico: 'LAMP', t: 'Cold behavior despite high setpoint — heat source suspect',
     b: 'Floor temp is falling while the lamp duty is near 0. Behavior matches cold clumping, so the brain flags a lamp/relay fault rather than a setpoint issue.' },
   AMMONIA: { ico: 'NH3', t: 'Restless, avoiding the litter center — ammonia high',
