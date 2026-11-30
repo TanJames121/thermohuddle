@@ -163,7 +163,16 @@ window.renderPilot = function () {
   pilotLastPaint = now;
   const view = window.pilotViewState(window.PILOT_SAMPLE, now);
   const put = (id, text) => { const e = document.getElementById(id); if (e && e.textContent !== String(text)) e.textContent = text; };
-  put('subtitle', 'BEHAVIORAL COMFORT LAB');
+  const zones = view.fresh && window.PILOT_SAMPLE?.zones;
+  const rows = zones ? Array.from('ABCD', (z,i) =>
+    z + ': ' + (zones.counts?.[i] ?? '—') + ' visible / ' + (zones.floors?.[i] ?? '—') + ' °C') : [];
+  if (zones) {
+    rows.push((zones.visible ?? '—') + '/' + zones.flock + ' visible', 'Lamp request: ' + zones.heat);
+    if (zones.alerts?.length) rows.push('Inspect: ' + zones.alerts.join(', '));
+    else if (zones.watching?.length) rows.push('Rechecking: ' + zones.watching.join(', '));
+  }
+  put('zone-values', rows.join(' · ') || 'Awaiting fresh four-zone sample');
+  put('subtitle', 'FLOCK DISTRIBUTION MONITOR');
   put('sbstate', navigator.onLine ? view.title : 'Offline · last observation');
   document.getElementById('sbstate').style.color = 'var(--ink)';
   const dot = document.getElementById('sbdot');
@@ -284,6 +293,8 @@ window.renderPilot = function () {
 };
 
 window.setPilotMode = function (live) {
+  const zoneLabel = document.getElementById('zone-values');
+  if (zoneLabel && !live) zoneLabel.textContent = 'Live probe readings unavailable in demo';
   document.body.dataset.mode = live ? 'live' : 'demo';
   document.getElementById('sbtemp-label').textContent = live ? 'sample age' : 'demo floor';
   document.getElementById('pilot-mode-name').textContent = live ? 'Camera + mic pilot' : 'Simulation · not live';
