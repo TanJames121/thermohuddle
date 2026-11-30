@@ -488,12 +488,13 @@
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></span><span class="sensor-name">Box mapping<small>ArUco 4x4 (IDs 0–3) · NoIR cam</small></span><span id="sensor-aruco-state" class="sensor-state">Awaiting 4 corners</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-thermo"/></svg></span><span class="sensor-name">Floor temperature<small>DS18B20 array</small></span><span id="sensor-floor-state" class="sensor-state">Not connected</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-air"/></svg></span><span class="sensor-name">Air &amp; humidity<small>DHT22 · ESP32</small></span><span id="sensor-dht-state" class="sensor-state">Not connected</span></div>
+          <div class="sensor-row"><span class="sensor-name">Four floor zones<small>A top left · B top right · C bottom left · D bottom right</small></span><span id="zone-values" aria-live="polite">Awaiting four-zone sample</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-leaf"/></svg></span><span class="sensor-name">Ammonia<small>MQ-137 · ADS1115</small></span><span id="sensor-mq-state" class="sensor-state">Not connected</span></div>
           <div class="sensor-row"><span class="sensor-icon"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></span><span class="sensor-name">Exhaust fan relay<small>ESP32 GPIO 33</small></span><span id="sensor-fan-state" class="sensor-state">Not connected</span></div>
         </div><div class="pilot-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><p><strong>Observe. Don’t actuate.</strong> Thermal inputs are not installed. Heater and fan control are not enabled in this interface.</p></div></div>
         <div id="crowdcard">
           <div class="ct">⚠ CROWDING ALARM — acknowledge required</div>
-          <div class="cs">Alarm + ventilation burst + notification sent · re-alerts every 5 min until acknowledged.</div>
+          <div class="cs">Simulated flock alert · inspect a persistent gathering.</div>
         </div>
         <div id="distresscard">
           <div class="ct" id="distress-title">—</div>
@@ -598,13 +599,13 @@
   </div>
 </div>
 
-<script src="pilot.js?v=23"></script>
+<script src="pilot.js?v=27"></script>
 <script src="cloud-feed.js?v=23"></script>
 <script>
 p5.disableFriendlyErrors = true;
 
 // ================= ENGINE (same logic as brooder_tracker, mobile skin) =================
-const CONFIG = { nChicks: 50, floor: 100, seed: 7 };
+const CONFIG = { nChicks: 20, floor: 100, seed: 7 };
 const STATES = {
   COMFY: { name: 'COMFORTABLE', col: '#22c55e', ink: '#15803d', darkInk: '#4ade80' },
   COLD:  { name: 'TOO COLD',    col: '#38bdf8', ink: '#0369a1', darkInk: '#7dd3fc' },
