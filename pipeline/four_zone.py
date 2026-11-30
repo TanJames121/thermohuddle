@@ -1,9 +1,31 @@
 """Bench-only decisions. Quadrants follow ArUco markers 0,1,2,3."""
 import math
+import re
+from pathlib import Path
 
 
 def valid_temp(v):
     return type(v) in (float, int) and math.isfinite(v) and -40 <= v <= 85
+
+
+def probe_ids_valid(ids):
+    return len(ids) == 4 and len(set(ids)) == 4 and all(
+        re.fullmatch(r"28-[0-9a-fA-F]{12}", probe) for probe in ids)
+
+
+def read_pi_probes(ids, root=Path("/sys/bus/w1/devices")):
+    """Read a fresh CRC-checked conversion from each mapped DS18B20."""
+    readings = dict.fromkeys("ABCD")
+    for zone, probe in zip("ABCD", ids):
+        try:
+            lines = (root / probe / "w1_slave").read_text().splitlines()
+            if len(lines) == 2 and lines[0].endswith("YES") and "t=" in lines[1]:
+                value = int(lines[1].rsplit("t=", 1)[1]) / 1000
+                if valid_temp(value) and value != 85:
+                    readings[zone] = value
+        except (OSError, ValueError):
+            pass
+    return readings
 
 
 def heat_request(floors, air, limits):
