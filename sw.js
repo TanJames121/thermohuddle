@@ -1,5 +1,5 @@
 /* ThermoHuddle service worker — offline model-aware observation-only shell. */
-const CACHE = 'thermohuddle-v27';
+const CACHE = 'thermohuddle-v28';
 const ASSETS = [
   './index.html',
   './brooder.css',
