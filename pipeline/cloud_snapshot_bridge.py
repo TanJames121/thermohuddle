@@ -167,6 +167,20 @@ def sanitize(source, *, now):
         if section in source:
             snapshot[section] = {key: source[section][key] for key in fields
                                  if key in source[section]}
+    z = source.get("zones")
+    if isinstance(z, dict):
+        labels = {"incomplete count", "camera unavailable", "check count", "mapping unavailable",
+                  "cold floor", "sensor fault", "inhibit"} | {"gathering " + k for k in "ABCD"}
+        floors, counts = z.get("floors"), z.get("counts")
+        if (isinstance(floors, list) and len(floors) == 4 and all(v is None or number(v, -40, 85) for v in floors)
+                and type(z.get("flock")) is int and 1 <= z["flock"] <= 1000
+                and (z.get("visible") is None or type(z["visible"]) is int and 0 <= z["visible"] <= 1000)
+                and (counts is None or isinstance(counts, list) and len(counts) == 4
+                     and all(type(v) is int and 0 <= v <= z["flock"] for v in counts) and sum(counts) == z.get("visible"))
+                and z.get("heat") in ("unconfigured", "sensor fault", "inhibit", "increase", "hold")
+                and all(isinstance(z.get(k), list) and len(z[k]) <= len(labels)
+                        and all(isinstance(v, str) and v in labels for v in z[k]) for k in ("alerts","watching"))):
+            snapshot["zones"] = {k: z.get(k) for k in ("counts","floors","visible","flock","heat","alerts","watching")}
     return snapshot
 
 
