@@ -315,7 +315,7 @@ function makeScene() {
   }
 
   const homeAngle=.50,homeElevation=.58;
-  let angle=homeAngle,elevation=homeElevation,zoom=1,plan=false;
+  let angle=homeAngle,elevation=homeElevation,zoom=1,plan=false,elevationView='';
   function render(){
     const w=viewport.clientWidth,h=viewport.clientHeight;
     if(!w||!h)return;
@@ -324,6 +324,7 @@ function makeScene() {
     camera.left=-span*aspect/2;camera.right=-camera.left;camera.top=span/2;camera.bottom=-span/2;
     const target=plan?0:26;
     if(plan){camera.up.set(0,0,-1);camera.position.set(0,220,0);}
+    else if(elevationView){camera.up.set(0,1,0);camera.position.set(elevationView==='right'?210:0,target,elevationView==='front'?210:0);}
     else {
       const d=210*Math.cos(elevation);camera.up.set(0,1,0);
       camera.position.set(Math.sin(angle)*d,target+210*Math.sin(elevation),Math.cos(angle)*d);
@@ -332,11 +333,16 @@ function makeScene() {
   }
   function resize(){renderer.setSize(viewport.clientWidth,viewport.clientHeight,false);render();}
   const observer=new ResizeObserver(resize);observer.observe(viewport);
-  function setView(top){
+  function setView(top,side=''){
+    elevationView=side;
+    document.getElementById('view-front').setAttribute('aria-pressed',String(side==='front'));
+    document.getElementById('view-side').setAttribute('aria-pressed',String(side==='right'));
     plan=top;angle=homeAngle;elevation=homeElevation;zoom=1;lamp.visible=!plan;mast.visible=!plan;
     heightGuide.forEach(obj=>obj.visible=!plan);
-    orbitButton.setAttribute('aria-pressed',String(!plan));planButton.setAttribute('aria-pressed',String(plan));render();
+    orbitButton.setAttribute('aria-pressed',String(!plan&&!side));planButton.setAttribute('aria-pressed',String(plan));render();
   }
+  document.getElementById('view-front').onclick=()=>setView(false,'front');
+  document.getElementById('view-side').onclick=()=>setView(false,'right');
   orbitButton.onclick=()=>setView(false);planButton.onclick=()=>setView(true);
   measureButton.onclick=()=>{guides.visible=!guides.visible;measureButton.setAttribute('aria-pressed',String(guides.visible));viewport.classList.toggle('measuring',guides.visible);render();};
   const fingers=new Map();
@@ -348,7 +354,7 @@ function makeScene() {
     const old=fingers.size===2?distance():0;
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(old>0){setZoom(zoom*distance()/old);}
-    else if(!plan&&fingers.size===1){angle-=(e.clientX-p.x)*.008;elevation=clamp(elevation+(e.clientY-p.y)*.006,.16,1.45);render();}
+    else if(!plan&&!elevationView&&fingers.size===1){angle-=(e.clientX-p.x)*.008;elevation=clamp(elevation+(e.clientY-p.y)*.006,.16,1.45);render();}
   };
   canvas.onlostpointercapture=e=>fingers.delete(e.pointerId);
   canvas.addEventListener('wheel',e=>{e.preventDefault();setZoom(zoom*Math.exp(-clamp(e.deltaY,-180,180)*.0014));},{passive:false});
@@ -372,7 +378,7 @@ function makeScene() {
     const counts=isLive?zs?.counts:sim.zoneCounts;
     const values=probeText.map((write,i)=>{
       const temp=floors?.[i], n=counts?.[i];
-      const value='ABCD'[i]+'  '+(Number.isFinite(temp)?temp.toFixed(1)+'°':'—')+' / '+(Number.isInteger(n)?n:'—')+' birds';
+      const value='ABCD'[i]+' probe · '+(Number.isFinite(temp)?temp.toFixed(1)+'°':'—')+' / '+(Number.isInteger(n)?n:'—')+' birds';
       write(value);return value;
     });
     const signature=ids.join(',')+'|'+values.join('|');
