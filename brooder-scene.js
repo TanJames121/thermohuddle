@@ -98,11 +98,11 @@ function makeScene() {
       c.beginPath(); c.moveTo(x,y); c.lineTo(x+Math.cos(a)*l,y+Math.sin(a)*l);
       c.lineTo(x+Math.cos(a+1.5)*2,y+Math.sin(a+1.5)*2); c.fill();
     }
-    // Four-by-four spatial bins, aligned to the same corner fiducials as detections.
+    // Four floor quadrants, aligned to the same corner fiducials as detections.
     c.lineWidth=1.6; c.strokeStyle='rgba(84,67,45,.27)'; c.setLineDash([7,6]);
     const insetX=(w*(1-2*tagX/(L-2)))/2, insetY=(h*(1-2*tagZ/(W-2)))/2;
-    for(let i=1;i<4;i++){
-      const x=insetX+i*(w-2*insetX)/4, y=insetY+i*(h-2*insetY)/4;
+    for(let i=1;i<2;i++){
+      const x=insetX+i*(w-2*insetX)/2, y=insetY+i*(h-2*insetY)/2;
       c.beginPath();c.moveTo(x,insetY);c.lineTo(x,h-insetY);c.moveTo(insetX,y);c.lineTo(w-insetX,y);c.stroke();
     }
     const shade=c.createRadialGradient(w/2,h/2,h*.24,w/2,h/2,w*.67);
@@ -177,6 +177,57 @@ function makeScene() {
   }
   linework(guard,new T.LineBasicMaterial({color:0x5b4941}),lamp);
   hoop(0,27.5,0,7.3,.16,frame,lamp);
+
+  // Proposed positions in cm. Markers 0..3 correspond to A..D.
+  const teal=material(0x188c83), porcelain=material(0xf3eddd), black=material(0x18272c);
+  const cableMat=new T.LineBasicMaterial({color:0x283739});
+  const sensorLabels=[];
+  function sensorLabel(title,x,y,z,width=22) {
+    const surface=document.createElement('canvas'); surface.width=384; surface.height=72;
+    const map=new T.CanvasTexture(surface); map.colorSpace=T.SRGBColorSpace;
+    const sprite=new T.Sprite(new T.SpriteMaterial({map,depthTest:false}));
+    sprite.position.set(x,y,z);sprite.scale.set(width,width*72/384,1);sprite.renderOrder=6;scene.add(sprite);
+    let previous;
+    function write(value) {
+      if(value===previous)return; previous=value;
+      const c=surface.getContext('2d');c.fillStyle='#153535';c.fillRect(0,0,384,72);
+      c.fillStyle='#71d3ba';c.fillRect(0,0,9,72);c.fillStyle='#ffffff';
+      c.font='bold 36px Arial';c.textAlign='center';c.textBaseline='middle';
+      c.fillText(value,195,37,358);map.needsUpdate=true;
+    }
+    write(title);sensorLabels.push(sprite);return write;
+  }
+  const probeText=[];
+  for(let i=0;i<4;i++) {
+    const x=i%2?25:-25,z=i>=2?20:-20;
+    const tip=cylinder(x,2.25,z,.53,.53,5.8,screw);tip.rotation.z=Math.PI/2;
+    block(x-3.4,2.25,z,1.2,1.1,1.1,teal);
+    linework([x-4,2.2,z,x<0?-48:48,2.2,z],cableMat);
+    probeText.push(sensorLabel('ABCD'[i]+'  ·  DS18B20',x,5.3,z,22));
+  }
+  // Elevated camera above the floor; offset from the central heat lamp.
+  const mast=new T.Group();scene.add(mast);
+  block(-28,36,-39,1.7,70,1.7,trim,mast);
+  block(-28,70,-23,1.7,1.7,34,trim,mast);
+  block(-28,68,-7,6,2.1,5,teal,mast);
+  cylinder(-28,66.6,-7,1.35,1.1,1.2,black,mast);
+  for(const x of [-33,-23]) {block(x,68,-7,4,1.4,4,frame,mast);cylinder(x,67,-7,1.3,1.3,.8,porcelain,mast);}
+  sensorLabel('NoIR + IR lights',-28,73,-7,24);
+  block(-48,8,9,2.4,4,3.4,porcelain);
+  for(let i=0;i<4;i++)block(-46.76,6.9+i*.7,9,.12,.24,2.4,black);
+  sensorLabel('DHT22 · air',-48,14,9,20);
+  block(47,8,-12,3,3,4,teal);cylinder(47,10,-12,1.5,1.5,2,screw);
+  sensorLabel('MQ-137 · gas',45,14,-12,20);
+  block(-12,20,-38,3.7,2.7,1.2,teal);
+  sensorLabel('I2S mic',-12,24,-38,13);
+  block(48,13,24,2,11,11,black);
+  const hub=mesh(ball,trim,46.7,13,24);hub.scale.set(.5,1.8,1.8);
+  for(let i=0;i<4;i++){const blade=block(46.8,13,24,.45,7,1.3,trim);blade.rotation.x=i*Math.PI/4;}
+  sensorLabel('Exhaust fan',47,23,24,19);
+  block(22,10,-43,20,14,5,frame);block(22,10,-46,17,11,1,teal);
+  sensorLabel('Pi / ESP32 + ADC',23,23,-45,26);
+  block(5,33,0,2.8,1.7,1.5,porcelain,lamp);
+  sensorLabel('Heater / cutoff',4,44,2,22);
 
   const glowMap=texture(128,128,(c,w,h)=>{
     const g=c.createRadialGradient(w/2,h/2,0,w/2,h/2,w/2);
@@ -269,9 +320,9 @@ function makeScene() {
     const w=viewport.clientWidth,h=viewport.clientHeight;
     if(!w||!h)return;
     const aspect=w/h;
-    const span=(plan?Math.max(109,143/aspect):Math.max(105,159/aspect))*(guides.visible?1.12:1)/zoom;
+    const span=(plan?Math.max(109,143/aspect):Math.max(121,167/aspect))*(guides.visible?1.12:1)/zoom;
     camera.left=-span*aspect/2;camera.right=-camera.left;camera.top=span/2;camera.bottom=-span/2;
-    const target=plan?0:16;
+    const target=plan?0:26;
     if(plan){camera.up.set(0,0,-1);camera.position.set(0,220,0);}
     else {
       const d=210*Math.cos(elevation);camera.up.set(0,1,0);
@@ -282,7 +333,7 @@ function makeScene() {
   function resize(){renderer.setSize(viewport.clientWidth,viewport.clientHeight,false);render();}
   const observer=new ResizeObserver(resize);observer.observe(viewport);
   function setView(top){
-    plan=top;angle=homeAngle;elevation=homeElevation;zoom=1;lamp.visible=!plan;
+    plan=top;angle=homeAngle;elevation=homeElevation;zoom=1;lamp.visible=!plan;mast.visible=!plan;
     heightGuide.forEach(obj=>obj.visible=!plan);
     orbitButton.setAttribute('aria-pressed',String(!plan));planButton.setAttribute('aria-pressed',String(plan));render();
   }
@@ -316,7 +367,15 @@ function makeScene() {
   function update({isLive,pilot,points,chicks,sim}){
     if(viewport.classList.contains('feeding')||document.hidden)return;
     const ids=pilot?.arucoMarkers||empty, mapped=Boolean(pilot?.arucoMapped), demo=!isLive;
-    const signature=ids.join(',');
+    const zs=isLive&&pilot?.fresh?window.PILOT_SAMPLE?.zones:null;
+    const floors=isLive?zs?.floors:sim.demoFloors;
+    const counts=isLive?zs?.counts:sim.zoneCounts;
+    const values=probeText.map((write,i)=>{
+      const temp=floors?.[i], n=counts?.[i];
+      const value='ABCD'[i]+'  '+(Number.isFinite(temp)?temp.toFixed(1)+'°':'—')+' / '+(Number.isInteger(n)?n:'—')+' birds';
+      write(value);return value;
+    });
+    const signature=ids.join(',')+'|'+values.join('|');
     const visiblePoints=isLive&&points.length?points:empty;
     if(!demo&&!wasDemo&&prevMarkers===signature&&prevMapped===mapped&&lastPoints===visiblePoints)return;
     prevMarkers=signature;prevMapped=mapped;wasDemo=demo;
