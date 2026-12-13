@@ -93,7 +93,7 @@ window.pilotViewState = function (sample, now = Date.now()) {
       ? `${assessment.pattern} · ${assessment.status} · ${assessment.samples} samples / ${assessment.window_s}s. Model note (unvalidated): ${assessment.reason}`
       : 'UNKNOWN: no fresh, valid chicken-detection assessment. No comfort inference is available.',
     cameraLabel: !cameraLive ? 'Waiting for a valid camera sample' : detector
-      ? 'Chicken detections · YOLOv11m · uncalibrated' : 'Motion regions · not a chick count',
+      ? `Chicken detections · ${vision.model === 'ChickDetector-YOLOv8n' ? 'YOLOv8n' : 'YOLOv11m'} · uncalibrated` : 'Motion regions · not a chick count',
     level: micLive ? audio.level_db.toFixed(1) : null,
     peak: micLive && pilotNumber(audio.peak_hz, 0, 96000) ? Math.round(audio.peak_hz) : null,
     label, audioDetail,
@@ -163,6 +163,15 @@ window.renderPilot = function () {
   pilotLastPaint = now;
   const view = window.pilotViewState(window.PILOT_SAMPLE, now);
   const put = (id, text) => { const e = document.getElementById(id); if (e && e.textContent !== String(text)) e.textContent = text; };
+  const zones = view.fresh && window.PILOT_SAMPLE && window.PILOT_SAMPLE.zones;
+  const zoneRows = zones ? Array.from('ABCD', (z, i) =>
+    `${z}: ${zones.counts && zones.counts[i] !== undefined ? zones.counts[i] : '—'} visible / ${zones.floors && zones.floors[i] !== null && zones.floors[i] !== undefined ? zones.floors[i] : '—'} °C`) : [];
+  if (zones) {
+    zoneRows.push(`${zones.visible ?? '—'}/${zones.flock} visible`, `Lamp request: ${zones.heat}`);
+    if (zones.alerts && zones.alerts.length) zoneRows.push(`Inspect: ${zones.alerts.join(', ')}`);
+    else if (zones.watching && zones.watching.length) zoneRows.push(`Rechecking: ${zones.watching.join(', ')}`);
+  }
+  put('zone-values', zoneRows.join(' · ') || 'Awaiting four-zone sample');
   put('subtitle', 'BEHAVIORAL COMFORT LAB');
   put('sbstate', navigator.onLine ? view.title : 'Offline · last observation');
   document.getElementById('sbstate').style.color = 'var(--ink)';
@@ -284,6 +293,8 @@ window.renderPilot = function () {
 };
 
 window.setPilotMode = function (live) {
+  const zoneLabel = document.getElementById('zone-values');
+  if (zoneLabel && !live) zoneLabel.textContent = 'Live probe readings unavailable in demo';
   document.body.dataset.mode = live ? 'live' : 'demo';
   document.getElementById('sbtemp-label').textContent = live ? 'sample age' : 'demo floor';
   document.getElementById('pilot-mode-name').textContent = live ? 'Camera + mic pilot' : 'Simulation · not live';

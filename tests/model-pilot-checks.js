@@ -19,7 +19,7 @@ function element() {
 }
 const controls = [element(), element()];
 const context = { console, Date, navigator: { onLine: true }, location: { protocol: 'https:' },
-  document: { body: element(), getElementById(id) {
+  document: { body: element(), addEventListener() {}, getElementById(id) {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   }, createElement: element, querySelectorAll: () => controls, querySelector: () => element() },
@@ -268,6 +268,21 @@ test('standalone ESP32 MQTT payload updates telemetry cards safely', () => {
   assert.equal(text('esp32-nh3-val'), '1.85 ppm');
   assert.equal(text('esp32-fan-val'), 'OFF');
   assert.equal(context.pilotViewState(context.PILOT_SAMPLE, Date.now()).cameraLive, false);
+});
+
+test('cloudObservationOf preserves zones and renderPilot displays four-zone summary', () => {
+  vm.runInContext(fs.readFileSync(path.join(root, 'cloud-feed.js'), 'utf8'), context);
+  const s = sample();
+  s.ts = Date.now() / 1000;
+  s.audio.ts = s.ts;
+  s.zones = { counts: [4, 2, 0, 0], floors: [33.1, 33.2, 33.0, 32.9], visible: 6, flock: 20, heat: 'hold', alerts: [], watching: [] };
+  const obs = context.cloudObservationOf(s);
+  assert.deepEqual(obs.zones, s.zones);
+  context.PILOT_SAMPLE = null;
+  context.ingestPilotSample(obs);
+  context.renderPilot();
+  assert.match(elements.get('zone-values').textContent, /A: 4 visible \/ 33\.1 °C/);
+  assert.match(elements.get('zone-values').textContent, /Lamp request: hold/);
 });
 // Execute the existing browser-independent freshness suite in the same VM.
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'pilot-checks.js'), 'utf8'), context);

@@ -32,6 +32,7 @@ const int   MQTT_PORT = 1883;
 
 const uint8_t ONE_WIRE_BUS = 4;
 const uint8_t DHT_PIN = 15;
+const uint8_t DHT_TYPE = DHT22;
 const uint8_t MQ_PIN = 34;
 const float   ADC_MAX = 4095.0f, VCC = 3.3f, MQ_VC = 5.0f, MQ_RL = 1.0f, MQ_R0 = 10.0f;
 const float   CURVE_M = -0.405f, CURVE_B = 0.325f;
@@ -68,7 +69,7 @@ float mq137ppm() {
   uint32_t acc = 0;
   for (int i = 0; i < 20; i++) { acc += analogRead(MQ_PIN); delay(5); }
   float v = (acc / 20.0f) * VCC / ADC_MAX;
-  if (v < 0.01f) return -1;
+  if (v < 0.01f || v >= MQ_VC - 0.01f) return -1;
   float rs = (MQ_VC - v) * MQ_RL / v;
   return powf(10.0f, CURVE_M * log10f(rs / MQ_R0) + CURVE_B);
 }
@@ -107,10 +108,10 @@ void loop() {
   for (uint8_t i = 0; i < n; i++) {
     float t = ds.getTempCByIndex(i);
     grid += (t == DEVICE_DISCONNECTED_C) ? String("null") : String(t, 2);
-    grid += (i < n - 1) ? "," : "]";
+    if (i < n - 1) grid += ",";
     if (t != DEVICE_DISCONNECTED_C) { floorAvg += t; nOk++; }
   }
-  grid += n ? "]" : "]";
+  grid += "]";
   if (nOk) floorAvg /= nOk; else floorAvg = NAN;
 
   float airT = dht.readTemperature();

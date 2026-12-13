@@ -70,6 +70,8 @@ class Config:
     morph_kernel: int = 3
     # --- floor mapping (pixels → cm) ---
     floor_cm: float = 100.0
+    floor_w_cm: float = 100.0
+    floor_d_cm: float = 80.0
     px_per_cm: float = 4.8
     # --- spatial stats / classifier ---
     grid: int = 4
@@ -223,7 +225,7 @@ class SpatialStats:
         n = len(pts)
         if n < 2:
             return 1.0
-        A = (self.cfg.floor_cm / 100.0) ** 2  # m²
+        A = (self.cfg.floor_w_cm / 100.0) * (self.cfg.floor_d_cm / 100.0)  # m² (0.80 m²)
         expected = 0.5 * math.sqrt(A / n)
         return float(self.nnd_stats(pts)["mean"] / 100.0 / expected)
 
@@ -299,7 +301,7 @@ class SpatialStats:
 # ============================================================
 class CrowdingOverride:
     """Fires when max cell fraction ≥ threshold for N consecutive
-    windows: alarm + notification + ventilation burst, re-alerting
+    windows: alarm + notification only (no fan on crowding), re-alerting
     every 5 min until acknowledged (human in the loop)."""
 
     def __init__(self, cfg: Config):
@@ -326,7 +328,7 @@ class CrowdingOverride:
             "active": self.active,
             "fired": fired,
             "streak": self.streak,
-            "action": "alarm+vent_burst+notify" if self.active else "none",
+            "action": "alarm+notify" if self.active else "none",
         }
 
     def acknowledge(self):
@@ -440,7 +442,7 @@ class TrimManager:
     dwell ≥10 min elapsed, rate ≤1 °C/h, and fan blanking is off.
     Camera loss → freeze and decay to 0 over 30 min."""
 
-    STEP = {"COMFY": 0.0, "COLD": +0.5, "HOT": -0.5, "DRAFT": +0.5}
+    STEP = {"COMFY": 0.0, "COLD": +0.5, "HOT": -0.5, "DRAFT": 0.0}
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -464,12 +466,13 @@ class TrimManager:
 
     def update(self, state: str, now: float, conf: float = 1.0) -> float:
         cfg = self.cfg
-        # camera loss: freeze + linear decay to 0 over 30 min
+        # camera loss: freeze + linear decay to 0 over 30 min (preserving sign)
         if self.cam_lost_at is not None:
-            dt = now - self.cam_lost_at
-            self.trim = max(0.0, self._trim_at_loss * (1 - dt / 1800.0))
+            dt = max(0.0, now - self.cam_lost_at)
             if dt >= 1800.0:
                 self.trim = 0.0
+            else:
+                self.trim = self._trim_at_loss * (1.0 - dt / 1800.0)
             return self.trim
         # fan blanking: DRAFT and COLD are logged but suppressed
         if now < self.fan_until and state in ("DRAFT", "COLD"):
@@ -485,20 +488,17 @@ class TrimManager:
             return self.trim
         if now - self.last_change < cfg.trim_dwell_s:
             return self.trim
-        # rate limit: 1 °C/h over the trailing hour
-        self.rate_window = [(t, v) for (t, v) in self.rate_window if t > now - 3600.0]
-        if self.rate_window:
-            (t0, v0), _ = self.rate_window[0], self.rate_window[-1]
-            moved = abs(self.rate_window[-1][1] - self.rate_window[0][1])
-            span = max(1e-6, self.rate_window[-1][0] - self.rate_window[0][0])
-            rate = moved / (span / 3600.0)
-            if rate >= cfg.trim_rate_c_per_h:
-                return self.trim
+        # rate limit: 1 °C/h cumulative delta over the trailing hour
+        self.rate_window = [(t, d) for (t, d) in self.rate_window if t > now - 3600.0]
         new = float(np.clip(self.trim + self.STEP[state], -cfg.trim_limit, cfg.trim_limit))
-        if abs(new - self.trim) > 1e-9:
+        delta = new - self.trim
+        if abs(delta) > 1e-9:
+            trailing_moved = sum(abs(d) for _, d in self.rate_window)
+            if trailing_moved + abs(delta) > cfg.trim_rate_c_per_h + 1e-9:
+                return self.trim
             self.trim = new
             self.last_change = now
-            self.rate_window.append((now, new))
+            self.rate_window.append((now, delta))
         return self.trim
 
     def trim_off(self):
@@ -520,17 +520,24 @@ class SafetyRules:
     def begin_boot(self, now: float):
         self.mq_warmup_end = now + self.cfg.mq137_warmup_s
 
-    def evaluate(self, pv: float, nh3: float, now: float) -> dict:
+    def acknowledge_nh3_crit(self, nh3: float = 0.0):
+        """Clear latched NH3 critical alarm once air quality drops below off threshold."""
+        if nh3 < self.cfg.nh3_off:
+            self.crit_active = False
+
+    def evaluate(self, pv: float, nh3: float, now: float, probe_temps=None) -> dict:
         cfg = self.cfg
         heater_ok = True
         vent = False
         alarm = False
         reasons = []
-        # over-temperature (P1) — resume clears before outputs are applied
-        if pv > cfg.t_max_c:
+        valid_probes = [pv] + [float(t) for t in (probe_temps or ()) if math.isfinite(t)]
+        max_temp = max(valid_probes)
+        # over-temperature (P1) — any plausible probe >= 38 °C trips; resumes <= 36 °C
+        if max_temp >= cfg.t_max_c:
             self.overtemp_active = True
         if self.overtemp_active:
-            if pv < cfg.t_resume_c:
+            if max_temp <= cfg.t_resume_c:
                 self.overtemp_active = False
                 reasons.append("OVERTEMP_RESUMED")
             else:
@@ -577,17 +584,24 @@ class PID:
         self.prev_pv = None
         self.duty = 0.0
 
-    def update(self, sp: float, pv: float) -> float:
+    def update(self, sp: float, pv: float, dt: Optional[float] = None, heater_ok: bool = True) -> float:
         cfg = self.cfg
+        step_dt = cfg.ts_s if dt is None else max(1e-3, float(dt))
+        if not heater_ok:
+            self.duty = 0.0
+            self.prev_pv = pv
+            return 0.0
         err = sp - pv
-        self.integral = float(np.clip(self.integral + err * cfg.ki * cfg.ts_s,
-                                      -50.0, 50.0))   # anti-windup clamp
-        d = 0.0 if self.prev_pv is None else -(pv - self.prev_pv) / cfg.ts_s
+        d = 0.0 if self.prev_pv is None else -(pv - self.prev_pv) / step_dt
         self.prev_pv = pv
+        u_pre = cfg.kp * err + self.integral + cfg.kd * d
+        if not ((u_pre >= cfg.duty_max and err > 0) or (u_pre <= cfg.duty_min and err < 0)):
+            self.integral = float(np.clip(self.integral + err * cfg.ki * step_dt,
+                                          -50.0, 50.0))   # conditional anti-windup
         u = cfg.kp * err + self.integral + cfg.kd * d
         target = float(np.clip(u, cfg.duty_min, cfg.duty_max))
         # ramp limit (soft-start ≤5%/min toward baseline on boot; general slew)
-        max_step = cfg.ramp_limit_per_s * cfg.ts_s
+        max_step = cfg.ramp_limit_per_s * step_dt
         self.duty += float(np.clip(target - self.duty, -max_step, max_step))
         return self.duty
 

@@ -77,7 +77,13 @@ def parse_esp32_line(line: str, *, now: float) -> Optional[dict]:
     if type(mq137_do_alert) is not bool or type(fan_on) is not bool:
         return None
 
+    floors = data.get("floor_c")
+    extra = {}
+    if isinstance(floors, dict):
+        extra["floor_c"] = {z: _finite_number(floors.get(z), -40.0, 84.999) for z in "ABCD"}
+
     return {
+        **extra,
         "available": status in ("ok", "degraded"),
         "status": status,
         "ts": round(float(now), 3),
@@ -104,6 +110,12 @@ def discover_serial_ports() -> list[str]:
         candidates.append(env_port)
     for pattern in ("/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*"):
         candidates.extend(sorted(glob.glob(pattern)))
+    if os.name == "nt":
+        try:
+            from serial.tools import list_ports  # type: ignore
+            candidates.extend(sorted(p.device for p in list_ports.comports() if p.device))
+        except Exception:
+            pass
     seen = set()
     unique = []
     for path in candidates:

@@ -5,6 +5,9 @@
 // ==========================================
 // ThermoHuddle Pin & Hardware Configuration
 // ==========================================
+// WARNING: Schematic Fig 4.7 specifies DHT22=GPIO15, Relay=GPIO26/27,
+// DS18B20=GPIO4, and Zero-Cross Dimmer=GPIO18/19. Ensure 5 V MQ-137
+// AOUT/DO signals are divided/level-shifted before 3.3 V ADS1115/ESP32 pins.
 #define DHTPIN        13       // DHT22 Data Pin
 #define DHTTYPE       DHT22
 #define MQ137_DO_PIN  25       // MQ-137 Digital Backup Trigger Pin
@@ -59,21 +62,35 @@ void setup() {
 }
 
 float estimateRelativeNH3(float vOut) {
-  if (vOut <= 0.01) return 0.0;
+  if (!isfinite(vOut) || vOut <= 0.01f || vOut >= (VCC_MQ - 0.01f)) return 0.0f;
   float rs = ((VCC_MQ - vOut) / vOut) * RL_KOHM;
+  if (rs <= 0.0f) return 0.0f;
   float ratio = rs / R0_KOHM;
-  return 34.67 * pow(ratio, -3.19);
+  float ppm = 34.67f * powf(ratio, -3.19f);
+  return isfinite(ppm) ? ppm : 0.0f;
 }
 
-// Listen for commands from Raspberry Pi 5 ("FAN:1" or "FAN:0")
+// Listen for commands from Raspberry Pi 5 ("FAN:1" or "FAN:0") without blocking loop()
 void checkSerialCommands() {
-  if (Serial.available() > 0) {
-    String cmd = Serial.readStringUntil('\n');
-    cmd.trim();
-    if (cmd == "FAN:1" || cmd == "{\"fan\":true}") {
-      piRequestedFan = true;
-    } else if (cmd == "FAN:0" || cmd == "{\"fan\":false}") {
-      piRequestedFan = false;
+  static char cmdBuf[64];
+  static size_t cmdLen = 0;
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      cmdBuf[cmdLen] = '\0';
+      String cmd = String(cmdBuf);
+      cmd.trim();
+      if (cmd == "FAN:1" || cmd == "{\"fan\":true}") {
+        piRequestedFan = true;
+      } else if (cmd == "FAN:0" || cmd == "{\"fan\":false}") {
+        piRequestedFan = false;
+      }
+      cmdLen = 0;
+    } else if (cmdLen < sizeof(cmdBuf) - 1) {
+      cmdBuf[cmdLen++] = c;
+    } else {
+      cmdLen = 0; // discard oversized line
     }
   }
 }

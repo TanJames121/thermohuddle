@@ -144,10 +144,10 @@ class ChickenVision:
                                     max_det=1000, verbose=False)[0]
         rows = result.boxes.data.cpu().tolist()
         height, width = frame.shape[:2]
-        points = positions_from_boxes(rows, width, height, homography=aruco_info['homography'])
-        tally = Counter(int(r[5]) for r in rows)
+        points, kept_rows = filter_detections(rows, width, height, homography=aruco_info['homography'])
+        tally = Counter(int(r[5]) for r in kept_rows)
         healthy, lame = tally.get(0, 0), tally.get(1, 0)
-        return {'count': len(points), 'chicks': points, 'boxes': rows,
+        return {'count': len(points), 'chicks': points, 'boxes': kept_rows,
                 'aruco_pixels': aruco_info['corners_px'],
                 'aruco_detected_pixels': aruco_info['detected_pixels'],
                 'vision': {'model': 'ChickDetector-YOLOv8n',
@@ -163,12 +163,14 @@ class ChickenVision:
                                          if healthy + lame else None}}
 
 
-def positions_from_boxes(rows, width, height, homography=None, clip_to_box=True):
+def filter_detections(rows, width, height, homography=None, clip_to_box=True):
     if width <= 0 or height <= 0:
         raise ValueError('invalid frame dimensions')
     cls_limit = ChickenVision.MAX_BOX_HEIGHT_FRAC * height
     positions = []
-    for x1, y1, x2, y2, confidence, cls in rows:
+    kept_rows = []
+    for row in rows:
+        x1, y1, x2, y2, confidence, cls = row
         if not all(math.isfinite(v) for v in (x1, y1, x2, y2, confidence, cls)):
             raise ValueError('non-finite detection')
         if x2 <= x1 or y2 <= y1 or (y2 - y1) > cls_limit:
@@ -185,6 +187,13 @@ def positions_from_boxes(rows, width, height, homography=None, clip_to_box=True)
                 bx = max(-50.0, min(50.0, bx))
                 bz = max(-50.0, min(50.0, bz))
             positions.append([round(bx, 3), round(bz, 3)])
+            kept_rows.append(row)
         else:
             positions.append([100 * cx / width - 50, 100 * cy / height - 50])
+            kept_rows.append(row)
+    return positions, kept_rows
+
+
+def positions_from_boxes(rows, width, height, homography=None, clip_to_box=True):
+    positions, _ = filter_detections(rows, width, height, homography=homography, clip_to_box=clip_to_box)
     return positions
