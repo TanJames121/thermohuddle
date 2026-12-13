@@ -1,0 +1,13 @@
+[Unit]
+Description=ThermoHuddle Overhead NoIR Vision Daemon (th-visiond)
+After=network.target mosquitto.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/thermohuddle
+ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/ai_observer.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target

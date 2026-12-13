@@ -1,0 +1,13 @@
+[Unit]
+Description=ThermoHuddle 16 kHz MFCC Audio Daemon (th-audiod)
+After=network.target mosquitto.service sound.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/thermohuddle
+ExecStart=/usr/bin/python3 -m py_compile %h/thermohuddle/pipeline/th_audiod_core.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
