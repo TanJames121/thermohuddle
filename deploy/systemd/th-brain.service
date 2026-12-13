@@ -1,0 +1,13 @@
+[Unit]
+Description=ThermoHuddle Supervisory Brain FSM Daemon (th-brain)
+After=network.target mosquitto.service th-sensord.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/thermohuddle
+ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/th_brain_daemon.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
