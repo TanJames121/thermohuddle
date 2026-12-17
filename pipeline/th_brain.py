@@ -87,6 +87,11 @@ class SupervisoryBrain:
         nh3_ppm: float = 0.0,
         p0_tripped: bool = False,
         p1_tripped: bool = False,
+        feeding_bias_detected: bool = False,
+        ambient_temp_c: Optional[float] = None,
+        comfort_score: Optional[float] = None,
+        audio_class: str = "QUIET",
+        brooding_day: int = 1,
     ) -> dict:
         """Evaluate one 30-second window and return an auditable control_event."""
         cfg = self.cfg
@@ -95,13 +100,24 @@ class SupervisoryBrain:
         fan_request = False
         alerts = []
 
-        # Deterministic >45% crowding rule (never turns on fan!)
+        if feeding_bias_detected:
+            alerts.append("FEEDING_ACTIVITY")
+
+        # Deterministic >45% crowding rule (suppressed if normal feeding/drinking unless >65% pile-up)
         if max_cell_frac > cfg.crowding_cell_frac:
-            self.crowding_active = True
-            alerts.append("CROWDING_RISK")
+            if not (feeding_bias_detected and max_cell_frac <= 0.65):
+                self.crowding_active = True
+                alerts.append("CROWDING_RISK")
 
         if candidate_state == "DRAFT":
             alerts.append("DRAFT_SUSPECTED")
+
+        # Tropical location check: brooder cannot cool below ambient room air at 0% lamp duty
+        if (ambient_temp_c is not None and candidate_state == "HOT"
+                and ambient_temp_c >= (baseline_c + self.trim_c - 0.5)):
+            fan_request = True
+            self.note_fan_active(now)
+            alerts.append("AMBIENT_COOLING_LIMITED")
 
         # P2 ammonia hazard response (separate from crowding; crowding does NOT trigger fan)
         if nh3_ppm >= cfg.nh3_warn_ppm:
@@ -144,28 +160,32 @@ class SupervisoryBrain:
 
         # Apply bounded trim only if all safety gates pass
         if vision_valid and confirmed_state is not None and desired_dir != 0:
-            fan_blanked = (now < self.fan_blank_until) and (confirmed_state in ("COLD", "DRAFT"))
-            if fan_blanked:
+            if feeding_bias_detected and confirmed_state == "COLD":
                 uncertain = True
-                rule = "FAN_BLANKED"
-            elif gate["confidence"] < cfg.min_confidence or agreeing_modalities < 2:
-                uncertain = True
-                rule = "GATE_UNCERTAIN"
+                rule = "FEEDING_DRINKING_BIAS_SUPPRESSED"
             else:
-                if self.last_trim_ts is None or (now - self.last_trim_ts) >= cfg.dwell_s:
-                    self.rate_window = [(t, d) for (t, d) in self.rate_window if t > now - 3600.0]
-                    proposed = max(-cfg.trim_limit_c, min(cfg.trim_limit_c, self.trim_c + TRIM_STEP[confirmed_state]))
-                    delta = proposed - self.trim_c
-                    trailing = sum(abs(d) for _, d in self.rate_window)
-                    if abs(delta) > 1e-9 and (trailing + abs(delta)) <= cfg.rate_limit_c_per_h + 1e-9:
-                        self.trim_c = proposed
-                        self.last_trim_ts = now
-                        self.rate_window.append((now, delta))
-                        rule = "P3_BOUNDED_TRIM"
-                    elif abs(delta) > 1e-9:
-                        rule = "RATE_LIMITED"
+                fan_blanked = (now < self.fan_blank_until) and (confirmed_state in ("COLD", "DRAFT"))
+                if fan_blanked:
+                    uncertain = True
+                    rule = "FAN_BLANKED"
+                elif gate["confidence"] < cfg.min_confidence or agreeing_modalities < 2:
+                    uncertain = True
+                    rule = "GATE_UNCERTAIN"
                 else:
-                    rule = "DWELL_ACTIVE"
+                    if self.last_trim_ts is None or (now - self.last_trim_ts) >= cfg.dwell_s:
+                        self.rate_window = [(t, d) for (t, d) in self.rate_window if t > now - 3600.0]
+                        proposed = max(-cfg.trim_limit_c, min(cfg.trim_limit_c, self.trim_c + TRIM_STEP[confirmed_state]))
+                        delta = proposed - self.trim_c
+                        trailing = sum(abs(d) for _, d in self.rate_window)
+                        if abs(delta) > 1e-9 and (trailing + abs(delta)) <= cfg.rate_limit_c_per_h + 1e-9:
+                            self.trim_c = proposed
+                            self.last_trim_ts = now
+                            self.rate_window.append((now, delta))
+                            rule = "P3_BOUNDED_TRIM"
+                        elif abs(delta) > 1e-9:
+                            rule = "RATE_LIMITED"
+                    else:
+                        rule = "DWELL_ACTIVE"
 
         # P0-P4 priority arbitration
         heater_allowed = True
@@ -191,6 +211,10 @@ class SupervisoryBrain:
             "weights": gate["weights"],
             "uncertain": uncertain,
             "crowding_active": self.crowding_active,
+            "feeding_bias_detected": bool(feeding_bias_detected),
+            "comfort_score": comfort_score,
+            "audio_class": audio_class,
+            "brooding_day": int(brooding_day),
             "fan_request": fan_request,
             "heater_allowed": heater_allowed,
             "rule": rule,

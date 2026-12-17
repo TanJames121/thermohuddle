@@ -5,9 +5,9 @@ After=network.target mosquitto.service sound.target
 [Service]
 Type=simple
 WorkingDirectory=%h/thermohuddle
-ExecStart=/usr/bin/python3 -m py_compile %h/thermohuddle/pipeline/th_audiod_core.py
-Restart=on-failure
-RestartSec=5
+ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/th_audiod.py
+Restart=always
+RestartSec=3
 
 [Install]
 WantedBy=default.target

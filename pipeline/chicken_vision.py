@@ -163,10 +163,39 @@ class ChickenVision:
                                          if healthy + lame else None}}
 
 
-def filter_detections(rows, width, height, homography=None, clip_to_box=True):
+def max_box_height_for_day(day: int) -> float:
+    """Scale person-rejection height fraction from 0.30 (Day 1) to 0.38 (Day 14)."""
+    clamped = max(1, min(14, int(day)))
+    return round(0.30 + 0.08 * ((clamped - 1) / 13.0), 4)
+
+
+def assess_frame_lighting_quality(frame) -> dict:
+    """Check NoIR/IR illumination quality without OpenCV dependency."""
+    import numpy as np
+
+    arr = np.asarray(frame, dtype=float)
+    if arr.ndim == 3 and arr.shape[2] >= 3:
+        luma = 0.114 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.299 * arr[:, :, 2]
+    else:
+        luma = arr
+    mean_luma = float(luma.mean())
+    std_luma = float(luma.std())
+    dark_frac = float((luma <= 12.0).mean())
+    bright_frac = float((luma >= 245.0).mean())
+    if dark_frac > 0.90 or mean_luma < 15.0:
+        return {"lighting_ok": False, "reason": "underexposed_dark", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
+    if bright_frac > 0.85 or mean_luma > 240.0:
+        return {"lighting_ok": False, "reason": "overexposed_glare", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
+    if std_luma < 5.0:
+        return {"lighting_ok": False, "reason": "low_contrast_flat", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
+    return {"lighting_ok": True, "reason": "ok", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
+
+
+def filter_detections(rows, width, height, homography=None, clip_to_box=True, max_box_height_frac=None):
     if width <= 0 or height <= 0:
         raise ValueError('invalid frame dimensions')
-    cls_limit = ChickenVision.MAX_BOX_HEIGHT_FRAC * height
+    frac = ChickenVision.MAX_BOX_HEIGHT_FRAC if max_box_height_frac is None else float(max_box_height_frac)
+    cls_limit = frac * height
     positions = []
     kept_rows = []
     for row in rows:
@@ -194,6 +223,9 @@ def filter_detections(rows, width, height, homography=None, clip_to_box=True):
     return positions, kept_rows
 
 
-def positions_from_boxes(rows, width, height, homography=None, clip_to_box=True):
-    positions, _ = filter_detections(rows, width, height, homography=homography, clip_to_box=clip_to_box)
+def positions_from_boxes(rows, width, height, homography=None, clip_to_box=True, max_box_height_frac=None):
+    positions, _ = filter_detections(
+        rows, width, height, homography=homography, clip_to_box=clip_to_box,
+        max_box_height_frac=max_box_height_frac,
+    )
     return positions

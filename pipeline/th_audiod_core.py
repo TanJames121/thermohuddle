@@ -9,6 +9,7 @@ import numpy as np
 
 
 TARGET_SR = 16000
+AUDIO_CLASSES = ("QUIET", "CALM_CHIRPING", "DISTRESS_CHIRPING", "AMBIENT_NOISE", "FAN_MASKED")
 
 
 def _hz_to_mel(hz: float) -> float:
@@ -105,12 +106,15 @@ def analyze_vocalization_window(
     fan_on: bool = False,
     now: float = 0.0,
     fan_blank_until: float = 0.0,
+    chicks_present: bool = True,
 ) -> dict:
     """Analyze a 16 kHz audio window with deterministic fan-blanking suppression."""
     if fan_on or (now < fan_blank_until):
         return {
+            "audio_class": "FAN_MASKED",
             "audio_valid": False,
             "fan_blanked": True,
+            "distress": False,
             "distress_score": 0.0,
             "audio_vote": 0,
             "level_db": None,
@@ -124,8 +128,10 @@ def analyze_vocalization_window(
     rms = float(np.sqrt(np.mean(wav ** 2)))
     if rms <= 1e-8:
         return {
+            "audio_class": "QUIET",
             "audio_valid": False,
             "fan_blanked": False,
+            "distress": False,
             "distress_score": 0.0,
             "audio_vote": 0,
             "level_db": -160.0,
@@ -150,13 +156,31 @@ def analyze_vocalization_window(
         distress_ratio = 0.0
 
     mfcc = extract_mfcc_16k(wav, TARGET_SR)
-    # Distress score combines 2-5 kHz energy ratio and signal level above noise floor
     level_factor = max(0.0, min(1.0, (level_db + 55.0) / 30.0))
     distress_score = max(0.0, min(1.0, distress_ratio * (0.4 + 0.6 * level_factor)))
-    audio_vote = 1 if (level_db > -45.0 and distress_ratio >= 0.45) else 0
+
+    if level_db <= -55.0:
+        audio_class = "QUIET"
+        audio_vote = 0
+        distress = False
+    elif chicks_present and level_db > -45.0 and distress_ratio >= 0.45 and 2000.0 <= peak_hz <= 5500.0:
+        audio_class = "DISTRESS_CHIRPING"
+        audio_vote = 1
+        distress = True
+    elif chicks_present and 1200.0 <= peak_hz <= 5500.0 and distress_ratio >= 0.20:
+        audio_class = "CALM_CHIRPING"
+        audio_vote = 0
+        distress = False
+    else:
+        audio_class = "AMBIENT_NOISE"
+        audio_vote = 0
+        distress = False
+
     return {
+        "audio_class": audio_class,
         "audio_valid": True,
         "fan_blanked": False,
+        "distress": distress,
         "distress_score": round(distress_score, 4),
         "audio_vote": audio_vote,
         "level_db": round(level_db, 2),
@@ -164,4 +188,45 @@ def analyze_vocalization_window(
         "distress_ratio": round(distress_ratio, 4),
         "mfcc_mean": mfcc["mfcc_mean"],
         "mfcc_std": mfcc["mfcc_std"],
+    }
+
+
+def combine_acoustic_evidence(
+    mfcc_result: dict,
+    cnn_result: Optional[dict] = None,
+    *,
+    chicks_present: bool = True,
+) -> dict:
+    """Corroborate 16 kHz MFCC/spectral distress with optional CNN classifier output."""
+    if not mfcc_result or mfcc_result.get("fan_blanked"):
+        return {
+            "audio_class": "FAN_MASKED",
+            "audio_valid": False,
+            "distress": False,
+            "distress_score": 0.0,
+            "audio_vote": 0,
+            "cnn_label": None,
+        }
+
+    audio_class = mfcc_result.get("audio_class", "QUIET")
+    distress = bool(chicks_present and mfcc_result.get("distress", False))
+    score = float(mfcc_result.get("distress_score", 0.0))
+    cnn_label = None
+
+    if cnn_result and cnn_result.get("available"):
+        cnn_label = cnn_result.get("label")
+        probs = cnn_result.get("probabilities") or {}
+        unhealthy_p = float(probs.get("Unhealthy", 0.0))
+        if chicks_present and cnn_label == "Unhealthy" and unhealthy_p >= 0.60 and audio_class in ("DISTRESS_CHIRPING", "CALM_CHIRPING"):
+            distress = True
+            audio_class = "DISTRESS_CHIRPING"
+            score = max(score, unhealthy_p)
+
+    return {
+        "audio_class": audio_class,
+        "audio_valid": bool(mfcc_result.get("audio_valid", False)),
+        "distress": distress,
+        "distress_score": round(max(0.0, min(1.0, score)), 4),
+        "audio_vote": 1 if distress else int(mfcc_result.get("audio_vote", 0)),
+        "cnn_label": cnn_label,
     }

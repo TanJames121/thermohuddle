@@ -32,12 +32,18 @@ class BrainDaemon:
         nh3_ppm: float = 0.0,
         p0_tripped: bool = False,
         p1_tripped: bool = False,
+        day: int = 1,
+        resource_zones: Sequence[Sequence[float]] = (),
+        ambient_temp_c: Optional[float] = None,
     ) -> dict:
         valid_modalities = set()
         supports = {}
         votes = {}
         candidate_state = "COMFY"
         max_cell_frac = 0.0
+        feeding_bias_detected = False
+        comfort_score = None
+        audio_class = (audio_info or {}).get("audio_class", "QUIET")
         metrics = None
 
         if pv_c is not None:
@@ -52,14 +58,22 @@ class BrainDaemon:
                 if points_are_normalized_square
                 else points_cm
             )
-            metrics = spatial_metrics.compute_all_metrics(pts)
+            metrics = spatial_metrics.compute_all_metrics(
+                pts,
+                day=day,
+                resource_zones=resource_zones,
+                audio_class=audio_class,
+            )
             valid_modalities.add("vision")
             max_cell_frac = metrics["max_cell_fraction"]
+            feeding_bias_detected = bool(metrics.get("feeding_bias_detected", False))
+            comfort_score = metrics.get("comfort_score")
+            cold_clustered = (metrics["clark_evans_r"] < 0.75 or metrics.get("nnd_normalized", 99.0) < 1.0)
             if metrics["centroid_offset_cm"] > 18.0 and metrics["shannon_evenness"] < 0.75:
                 candidate_state = "DRAFT"
                 supports["vision"] = 0.75
                 votes["vision"] = 0
-            elif metrics["clark_evans_r"] < 0.75 and metrics["ripleys"][10.0]["L_minus_r"] > 2.0:
+            elif cold_clustered and metrics["ripleys"][10.0]["L_minus_r"] > 2.0:
                 candidate_state = "COLD"
                 supports["vision"] = 0.85
                 votes["vision"] = 1
@@ -88,6 +102,11 @@ class BrainDaemon:
             nh3_ppm=nh3_ppm,
             p0_tripped=p0_tripped,
             p1_tripped=p1_tripped,
+            feeding_bias_detected=feeding_bias_detected,
+            ambient_temp_c=ambient_temp_c,
+            comfort_score=comfort_score,
+            audio_class=audio_class,
+            brooding_day=day,
         )
         self.publish("thermohuddle/control/setpoint", {
             "ts": now,

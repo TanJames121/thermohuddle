@@ -43,25 +43,40 @@ window.pilotViewState = function (sample, now = Date.now()) {
     && [...pilotAudioClasses, 'Unknown'].includes(audio.label) && pilotProbabilitiesValid(audio.probabilities)
     && pilotNumber(audio.inference_ms, 0, 3600000);
   const probability = classifierLive && pilotAudioClasses.includes(audio.label) ? audio.probabilities[audio.label] : null;
+  const mfccAudio = audioFresh && !!audio && ['QUIET', 'CALM_CHIRPING', 'DISTRESS_CHIRPING', 'AMBIENT_NOISE', 'FAN_MASKED'].includes(audio.audio_class);
+  const mfccLabels = {
+    DISTRESS_CHIRPING: 'Distress chirping · 16 kHz MFCC',
+    CALM_CHIRPING: 'Calm chirping · 16 kHz MFCC',
+    AMBIENT_NOISE: 'Ambient noise · suppressed',
+    FAN_MASKED: 'Fan masked · audio paused',
+    QUIET: 'Quiet brooder',
+  };
   const label = classifierLive ? `${audio.label} · classifier label` : classifier ? 'Classifier unavailable / Unknown'
+    : mfccAudio ? mfccLabels[audio.audio_class]
     : micLive ? ({ quiet: 'Quiet input', normal: 'Sound detected', loud: 'Loud input', distress_like: 'High-band activity' }[audio.label] || 'Sound detected') : 'Awaiting microphone';
   const audioDetail = classifierLive
     ? `${label} · ${probability === null ? 'uncertain' : `${Math.round(probability * 100)}% uncalibrated probability`} · not a health or thermal diagnosis`
     : classifier ? `${label} · not a health or thermal diagnosis`
+      : mfccAudio ? `${label} · distress score ${pilotNumber(audio.distress_score, 0, 1) ? Math.round(audio.distress_score * 100) + '%' : '—'}`
       : micLive ? `${label} · heuristic, not a diagnosis` : 'Waiting for live sound samples';
   const assessment = sample && sample.assessment;
   const usableAssessment = cameraLive && detector && positionsValid && count > 0
     && pilotAssessmentValid(assessment) && assessment.samples > 0
     && !['NO_DETECTIONS', 'INSUFFICIENT'].includes(assessment.pattern);
   const candidate = usableAssessment ? assessment.candidate : 'UNKNOWN';
-  // Audio-model distress flag: real classifier evidence AND chicks detected in view,
+  // Audio-model distress flag: real classifier or 16 kHz MFCC distress evidence AND chicks detected in view,
   // so room noise with no birds can never trigger the alarm.
-  const distress = classifierLive && audio.label === 'Unhealthy' && count > 0;
+  const mfccDistress = mfccAudio && audio.audio_class === 'DISTRESS_CHIRPING' && count > 0;
+  const distress = (classifierLive && audio.label === 'Unhealthy' && count > 0) || mfccDistress;
   const distressTitle = distress
-    ? `⚠ UNHEALTHY VOCALIZATION — ${Math.round(audio.probabilities.Unhealthy * 100)}% classifier probability`
+    ? (mfccDistress
+        ? `⚠ CHICK DISTRESS CHIRPING — ${pilotNumber(audio.distress_score, 0, 1) ? Math.round(audio.distress_score * 100) : 0}% 16 kHz MFCC score`
+        : `⚠ UNHEALTHY VOCALIZATION — ${Math.round(audio.probabilities.Unhealthy * 100)}% classifier probability`)
     : '—';
   const distressDetail = distress
-    ? `Audio model flags Unhealthy · uncalibrated. Possible distress or illness — check the brooder directly. Not an automated diagnosis; no equipment is triggered.`
+    ? (mfccDistress
+        ? '16 kHz MFCC + 2–5 kHz vocalization detector flags chick distress chirping while birds are in view. Check brooder floor and heat directly.'
+        : `Audio model flags Unhealthy · uncalibrated. Possible distress or illness — check the brooder directly. Not an automated diagnosis; no equipment is triggered.`)
     : '—';
   const arucoMapped = cameraLive && detector && vision.aruco_mapped === true;
   const arucoMarkers = cameraLive && detector && Array.isArray(vision.aruco_markers)

@@ -284,6 +284,25 @@ test('cloudObservationOf preserves zones and renderPilot displays four-zone summ
   assert.match(elements.get('zone-values').textContent, /A: 4 visible \/ 33\.1 °C/);
   assert.match(elements.get('zone-values').textContent, /Lamp request: hold/);
 });
+
+test('16 kHz MFCC chick noise classes surface distress only when chicks are present', () => {
+  const s = sample();
+  s.audio = { audio_class: 'DISTRESS_CHIRPING', distress_score: 0.85, level_db: -30, peak_hz: 3200, ts: now / 1000 };
+  const active = view(s);
+  assert.equal(active.distress, true);
+  assert.match(active.label, /Distress chirping/);
+  assert.match(active.distressTitle, /CHICK DISTRESS CHIRPING/);
+
+  s.count = 0;
+  s.chicks = [];
+  assert.equal(view(s).distress, false);
+
+  s.count = 2;
+  s.chicks = [[-1, 0], [1, 0]];
+  s.audio.audio_class = 'FAN_MASKED';
+  assert.equal(view(s).distress, false);
+  assert.match(view(s).label, /Fan masked/);
+});
 // Execute the existing browser-independent freshness suite in the same VM.
 vm.runInContext(fs.readFileSync(path.join(__dirname, 'pilot-checks.js'), 'utf8'), context);
 console.log('existing pilot checks:', context.runPilotChecks());
