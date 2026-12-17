@@ -11,7 +11,7 @@ software problem on the Pi, never a suspect sensor.
 |---|--------|--------|----------------|------------|
 | 01 | `01_ds18b20_floor_array/` | DS18B20 (×N waterproof probes) | 1-Wire bus enumerates all floor probes; °C readings sane | DATA → **GPIO 4** (+ 4.7 kΩ pull-up to 3.3 V) |
 | 02 | `02_dht22_air/` | DHT22 | Air temp + RH readable, 2 s cadence | DATA → **GPIO 15** |
-| 03 | `03_mq137_ammonia/` | MQ-137 | ADC reads; Rs/R0 computed; rough NH₃ ppm (≥10 ppm band) | Aout → **GPIO 34** (ADC1, WiFi-safe) |
+| 03 | `03_mq137_ammonia/` | MQ-137 | ADC reads; Rs/R0 computed; rough NH₃ ppm (≥10 ppm band) | Aout → verified 3.3 V protection → **GPIO 34** (ADC1, WiFi-safe) |
 | 04 | `04_inmp441_audio/` | INMP441 MEMS mic | I²S RX @ 16 kHz works; RMS/peak level prints | SCK → **GPIO 32** · WS → **GPIO 25** · SD → **GPIO 33** |
 | 05 | `05_all_sensors_mqtt/` | All of the above | Publishes the real `thermohuddle/telemetry/env` JSON over MQTT | same as above |
 
@@ -27,11 +27,13 @@ DS18B20 (waterproof, floor array)        DHT22
 MQ-137 module                            INMP441
   VCC → 5V (Vin)                          VDD  → 3.3V  (NEVER 5V)
   GND → GND                               GND  → GND
-  Aout → GPIO 34                          L/R  → GND  (left slot = mono)
+  Aout → protected ADC input only                          L/R  → GND  (left slot = mono)
   (module onboard load resistor RL —      SCK  → GPIO 32
-   check yours: usually 1kΩ, set in       WS   → GPIO 25
+   measure effective load; set in       WS   → GPIO 25
    sketch as MQ_RL)                       SD   → GPIO 33
 ```
+
+⚠️ Never connect AOUT or DO directly to 3.3 V logic. Verify protection independently before power. Leave estimates disabled until effective RL, reference R0 and ADC_FRACTION are measured.
 
 ⚠️ MQ-137 needs a **24–48 h burn-in** (first power-up) and ~5–10 min warm-up each
 session before ppm values mean anything — the sketch prints the warm-up countdown.

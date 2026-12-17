@@ -84,7 +84,7 @@ class SupervisoryBrain:
         direction_votes: Dict[str, int],
         valid_modalities: set,
         max_cell_frac: float,
-        nh3_ppm: float = 0.0,
+        nh3_ppm: Optional[float] = None,
         p0_tripped: bool = False,
         p1_tripped: bool = False,
         feeding_bias_detected: bool = False,
@@ -120,7 +120,9 @@ class SupervisoryBrain:
             alerts.append("AMBIENT_COOLING_LIMITED")
 
         # P2 ammonia hazard response (separate from crowding; crowding does NOT trigger fan)
-        if nh3_ppm >= cfg.nh3_warn_ppm:
+        if nh3_ppm is None:
+            alerts.append("NH3_UNAVAILABLE")
+        elif nh3_ppm >= cfg.nh3_warn_ppm:
             fan_request = True
             self.note_fan_active(now)
             alerts.append("NH3_ELEVATED")
@@ -159,7 +161,8 @@ class SupervisoryBrain:
                     confirmed_state = winner
 
         # Apply bounded trim only if all safety gates pass
-        if vision_valid and confirmed_state is not None and desired_dir != 0:
+        if (vision_valid and confirmed_state == candidate_state and desired_dir != 0
+                and not p0_tripped and not p1_tripped):
             if feeding_bias_detected and confirmed_state == "COLD":
                 uncertain = True
                 rule = "FEEDING_DRINKING_BIAS_SUPPRESSED"
@@ -174,7 +177,7 @@ class SupervisoryBrain:
                 else:
                     if self.last_trim_ts is None or (now - self.last_trim_ts) >= cfg.dwell_s:
                         self.rate_window = [(t, d) for (t, d) in self.rate_window if t > now - 3600.0]
-                        proposed = max(-cfg.trim_limit_c, min(cfg.trim_limit_c, self.trim_c + TRIM_STEP[confirmed_state]))
+                        proposed = max(-cfg.trim_limit_c, min(cfg.trim_limit_c, self.trim_c + TRIM_STEP[candidate_state]))
                         delta = proposed - self.trim_c
                         trailing = sum(abs(d) for _, d in self.rate_window)
                         if abs(delta) > 1e-9 and (trailing + abs(delta)) <= cfg.rate_limit_c_per_h + 1e-9:
@@ -187,6 +190,10 @@ class SupervisoryBrain:
                     else:
                         rule = "DWELL_ACTIVE"
 
+        if candidate_state == "DRAFT" or p0_tripped or p1_tripped:
+            self.trim_c = self.trim_at_cam_loss = 0.0
+        if p0_tripped or p1_tripped or not vision_valid:
+            self.history.clear()
         # P0-P4 priority arbitration
         heater_allowed = True
         if p0_tripped:
@@ -201,9 +208,15 @@ class SupervisoryBrain:
         elif fan_request:
             rule = "P2_AMMONIA_VENT"
 
+        if max_cell_frac > cfg.crowding_cell_frac and fan_request:
+            alerts.append("FAN_INHIBITED_CROWDING")
+            fan_request = False
+            if not (p0_tripped or p1_tripped):
+                rule = "FAN_INHIBITED_CROWDING"
         return {
             "ts": now,
             "baseline_c": baseline_c,
+            "nh3_ppm": nh3_ppm,
             "trim_c": round(self.trim_c, 4),
             "target_setpoint_c": round(baseline_c + self.trim_c, 4),
             "confirmed_state": confirmed_state,

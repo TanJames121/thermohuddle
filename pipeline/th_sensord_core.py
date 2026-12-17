@@ -129,6 +129,17 @@ class SensorDaemonController:
         dt = max(1e-3, float(dt_s))
         probe_state = validate_ds18b20_probes(readings)
 
+        # A simultaneous P0 must not conceal a P1 trip. A missing hot
+        # probe isn't evidence of cooling: require all four for release.
+        plausible = probe_state["plausible"]
+        if any(t >= cfg.p1_shutoff_c for t in plausible):
+            self.p1_tripped = True
+        elif (not p0_ksd301_tripped and len(plausible) == 4
+              and all(t <= cfg.p1_resume_c for t in plausible)):
+            self.p1_tripped = False
+        if p0_ksd301_tripped or self.p1_tripped or probe_state["all_failed"]:
+            self.integral = 0.0
+            self.prev_pv = None
         if p0_ksd301_tripped:
             self.duty = 0.0
             self.cold_since = None
@@ -144,11 +155,11 @@ class SensorDaemonController:
             }
 
         if probe_state["all_failed"]:
-            self.duty = float(cfg.fallback_duty_pct)
+            self.duty = 0.0 if self.p1_tripped else float(cfg.fallback_duty_pct)
             self.cold_since = None
             return {
                 "duty_pct": self.duty,
-                "heater_allowed": True,
+                "heater_allowed": self.duty > 0,
                 "p1_tripped": self.p1_tripped,
                 "p0_tripped": False,
                 "probe_fault": True,
@@ -157,14 +168,7 @@ class SensorDaemonController:
                 "outliers": [],
             }
 
-        plausible = probe_state["plausible"]
         pv = probe_state["pv_c"]
-
-        # P1 over-temperature check across ALL plausible probes (including outliers)
-        if any(t >= cfg.p1_shutoff_c for t in plausible):
-            self.p1_tripped = True
-        elif self.p1_tripped and all(t <= cfg.p1_resume_c for t in plausible):
-            self.p1_tripped = False
 
         if self.p1_tripped:
             self.duty = 0.0

@@ -15,31 +15,41 @@ class AudioDaemon:
         self.fan_blank_s = float(fan_blank_s)
         self.fan_on = False
         self.fan_blank_until = 0.0
-        self.chicks_present = True
+        self.chicks_present = False
+        self.vision_ts = None
+        self.env_ts = None
 
     def on_env(self, payload: dict, *, now: float):
         if not isinstance(payload, dict):
             return
         if "fan_on" in payload:
-            self.fan_on = bool(payload["fan_on"])
+            self.env_ts = payload.get('ts', now)
+            if type(self.env_ts) not in (int,float) or not now-10 <= self.env_ts <= now:
+                self.env_ts = None
+                return
+            self.fan_on = payload['fan_on'] is not False
             if self.fan_on:
                 self.fan_blank_until = max(self.fan_blank_until, float(now) + self.fan_blank_s)
 
-    def on_vision(self, payload: dict):
-        if not isinstance(payload, dict):
+    def on_vision(self, payload: dict, *, now=None):
+        self.chicks_present = False
+        if not isinstance(payload, dict) or payload.get('available', True) is not True:
             return
-        if "count" in payload and isinstance(payload["count"], int):
-            self.chicks_present = payload["count"] > 0
-        elif "metrics" in payload and isinstance(payload["metrics"], dict):
-            cnt = payload["metrics"].get("count")
-            if isinstance(cnt, int):
-                self.chicks_present = cnt > 0
+        ts = payload.get('ts')
+        if now is not None and (type(ts) not in (int, float) or not now-10 <= ts <= now):
+            return
+        self.vision_ts = ts if now is not None else None
+        count = payload.get('count')
+        self.chicks_present = type(count) is int and 0 < count <= 100
 
     def process_pcm(self, samples, sample_rate: int = TARGET_SR, *, now: float) -> dict:
+        if self.vision_ts is not None and not now-10 <= self.vision_ts <= now:
+            self.chicks_present = False
+        unknown_fan = self.vision_ts is not None and (self.env_ts is None or not now-10 <= self.env_ts <= now)
         res = analyze_vocalization_window(
             samples,
             sample_rate,
-            fan_on=self.fan_on,
+            fan_on=self.fan_on or unknown_fan,
             now=float(now),
             fan_blank_until=self.fan_blank_until,
             chicks_present=self.chicks_present,
@@ -67,19 +77,25 @@ def main() -> int:
     daemon = AudioDaemon(lambda topic, payload: client.publish(topic, json.dumps(payload)))
 
     def on_message(_client, _userdata, msg):
+        if msg.retain:
+            return
         try:
             data = json.loads(msg.payload.decode("utf-8", errors="ignore"))
         except Exception:
             return
         if msg.topic == "thermohuddle/telemetry/env":
             daemon.on_env(data, now=time.time())
-        elif msg.topic == "thermohuddle/inference/window":
-            daemon.on_vision(data)
+        elif msg.topic == "thermohuddle/telemetry/vision":
+            daemon.on_vision(data, now=time.time())
 
+    def on_connect(connected, _userdata, _flags, rc, *_):
+        if rc == 0:
+            for topic in ['env', 'vision']:
+                connected.subscribe('thermohuddle/telemetry/' + topic)
+
+    client.on_connect = on_connect
     client.on_message = on_message
-    client.connect(args.mqtt_host, args.mqtt_port, 30)
-    client.subscribe("thermohuddle/telemetry/env")
-    client.subscribe("thermohuddle/inference/window")
+    client.connect_async(args.mqtt_host, args.mqtt_port, 30)
     client.loop_start()
     frames = max(int(0.5 * TARGET_SR), int(round(args.window_s * TARGET_SR)))
     try:

@@ -58,7 +58,7 @@ def parse_esp32_line(line: str, *, now: float) -> Optional[dict]:
     if status == "error":
         mq137_raw = data.get("mq137_raw", 0)
         mq137_volts = data.get("mq137_volts", 0.0)
-        nh3_rel_ppm = data.get("nh3_rel_ppm", 0.0)
+        nh3_rel_ppm = data.get("nh3_rel_ppm")
         mq137_do_alert = data.get("mq137_do_alert", False)
         fan_on = data.get("fan_on", False)
     else:
@@ -72,13 +72,18 @@ def parse_esp32_line(line: str, *, now: float) -> Optional[dict]:
         return None
     mq_volts_f = _finite_number(mq137_volts, -6.2, 6.2)
     nh3_ppm_f = _finite_number(nh3_rel_ppm, 0.0, 10000.0)
-    if mq_volts_f is None or nh3_ppm_f is None:
+    unknown_gas = status != 'ok' and nh3_rel_ppm is None
+    if mq_volts_f is None or (nh3_ppm_f is None and not unknown_gas):
         return None
     if type(mq137_do_alert) is not bool or type(fan_on) is not bool:
         return None
 
     floors = data.get("floor_c")
     extra = {}
+    if 'p0_tripped' in data:
+        if type(data['p0_tripped']) is not bool:
+            return None
+        extra['p0_tripped'] = data['p0_tripped']
     if isinstance(floors, dict):
         extra["floor_c"] = {z: _finite_number(floors.get(z), -40.0, 84.999) for z in "ABCD"}
 
@@ -91,9 +96,9 @@ def parse_esp32_line(line: str, *, now: float) -> Optional[dict]:
         "humidity_pct": round(humidity_pct, 2) if humidity_pct is not None else None,
         "mq137_raw": int(mq137_raw),
         "mq137_volts": round(mq_volts_f, 4),
-        "nh3_rel_ppm": round(nh3_ppm_f, 2),
+        "nh3_rel_ppm": None if nh3_ppm_f is None else round(nh3_ppm_f, 2),
         "mq137_do_alert": mq137_do_alert,
-        "fan_on": fan_on,
+        "fan_on": None if data.get("observation_only") or status == "error" else fan_on,
     }
 
 

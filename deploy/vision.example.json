@@ -1,0 +1,6 @@
+{
+  "checkpoint": "~/CameraModel/best.pt",
+  "exposure_us": 5000,
+  "gain": 2.0,
+  "detector": {"iou": 0.5}
+}

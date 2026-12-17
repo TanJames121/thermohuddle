@@ -161,7 +161,7 @@ window.ingestEsp32Sensors = function (raw, now = Date.now()) {
     mq137_volts: pilotNumber(src.mq137_volts, -1, 10) ? src.mq137_volts : null,
     nh3_rel_ppm: pilotNumber(nh3, 0, 10000) ? nh3 : null,
     mq137_do_alert: typeof src.mq137_do_alert === 'boolean' ? src.mq137_do_alert : false,
-    fan_on: typeof src.fan_on === 'boolean' ? src.fan_on : false,
+    fan_on: !src.observation_only && typeof src.fan_on === 'boolean' ? src.fan_on : null,
   };
   if (window.PILOT_SAMPLE && typeof window.PILOT_SAMPLE === 'object') {
     window.PILOT_SAMPLE = { ...window.PILOT_SAMPLE, sensors };

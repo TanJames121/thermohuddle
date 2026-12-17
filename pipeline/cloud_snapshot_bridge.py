@@ -83,9 +83,10 @@ def validate_model_sections(source, *, now):
                 or type(sensors.get("mq137_raw")) is not int
                 or not -32768 <= sensors["mq137_raw"] <= 32767
                 or not number(sensors.get("mq137_volts"), -6.2, 6.2)
-                or not number(sensors.get("nh3_rel_ppm"), 0, 10000)
+                or (not number(sensors.get("nh3_rel_ppm"), 0, 10000)
+                    and not (sensors.get("status") != "ok" and sensors.get("nh3_rel_ppm", False) is None))
                 or type(sensors.get("mq137_do_alert")) is not bool
-                or type(sensors.get("fan_on")) is not bool):
+                or (type(sensors.get("fan_on")) is not bool and sensors.get("fan_on", 0) is not None)):
             raise ValueError("invalid sensors metadata")
     if "audio" in source:
         audio = source["audio"]  # Legacy audio is checked before this helper.

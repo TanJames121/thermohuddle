@@ -1,13 +1,12 @@
 [Unit]
 Description=ThermoHuddle SQLite WAL Outbox & Supabase Sync Daemon (th-uplink)
-After=network-online.target mosquitto.service
-Wants=network-online.target
+After=mosquitto.service
 
 [Service]
 Type=simple
 WorkingDirectory=%h/thermohuddle
-EnvironmentFile=%h/.config/thermohuddle/supabase.runtime.env
-ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/th_uplink_daemon.py
+EnvironmentFile=-%h/.config/thermohuddle/supabase.runtime.env
+ExecStart=%h/thermohuddle-ai-env/bin/python3 %h/thermohuddle/pipeline/th_uplink_daemon.py
 Restart=always
 RestartSec=5
 

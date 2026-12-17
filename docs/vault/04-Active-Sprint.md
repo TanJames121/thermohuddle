@@ -3,6 +3,10 @@
 **Last Updated:** `2026-12-13`
 **Repo:** `e:\Thermo\thermohuddle` (`fix/offline-core-and-audit` @ `7b3d52b`, PR: https://github.com/TanJames121/thermohuddle/pull/2)
 
+## Current Pi checkpoint (supersedes historical queue)
+
+[Pi validation and blockers](../pi-validation.md). Offline interlocks, dedicated vision topic, configurable floor mapping, advisory tracking, input freshness and observation-only sensor firmware are implemented. Do not treat synthetic timing or software tests as physical clearance. All pre-buy gates remain open. The Pi suite passed 96 Python tests and 20 + 11 JavaScript checks. Serial timestamps expire after ten seconds, missing NH3 is explicitly unavailable, and unknown fan feedback masks audio. The offline outage simulation covered four tables, not a live Supabase deployment.
+
 ## Baseline & Verification Checks (`2026-12-13`)
 - [x] Cloned `https://github.com/TanJames121/thermohuddle.git` to `e:\Thermo\thermohuddle`
 - [x] `node tests/model-pilot-checks.js` → **20/20 passed + 11/11 existing pilot checks passed**

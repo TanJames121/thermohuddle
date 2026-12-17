@@ -34,7 +34,7 @@ const uint8_t ONE_WIRE_BUS = 4;
 const uint8_t DHT_PIN = 15;
 const uint8_t DHT_TYPE = DHT22;
 const uint8_t MQ_PIN = 34;
-const float   ADC_MAX = 4095.0f, VCC = 3.3f, MQ_VC = 5.0f, MQ_RL = 1.0f, MQ_R0 = 10.0f;
+const float   ADC_MAX = 4095.0f, VCC = 3.3f, MQ_VC = 5.0f, MQ_RL = 0.0f, MQ_R0 = 0.0f, ADC_FRACTION = 0.0f;
 const float   CURVE_M = -0.405f, CURVE_B = 0.325f;
 
 OneWire oneWire(ONE_WIRE_BUS);
@@ -68,7 +68,9 @@ void ensureMqtt() {
 float mq137ppm() {
   uint32_t acc = 0;
   for (int i = 0; i < 20; i++) { acc += analogRead(MQ_PIN); delay(5); }
-  float v = (acc / 20.0f) * VCC / ADC_MAX;
+  // Set measured effective RL, R0 and ADC/module voltage fraction first.
+  if (!(MQ_RL > 0 && MQ_R0 > 0 && ADC_FRACTION > 0 && ADC_FRACTION < 1)) return -1;
+  float v = (acc / 20.0f) * VCC / ADC_MAX / ADC_FRACTION;
   if (v < 0.01f || v >= MQ_VC - 0.01f) return -1;
   float rs = (MQ_VC - v) * MQ_RL / v;
   return powf(10.0f, CURVE_M * log10f(rs / MQ_R0) + CURVE_B);

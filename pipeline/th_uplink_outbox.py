@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import time
-from typing import Any, Dict, Optional
+from threading import Lock
+from typing import Any, Dict
 import urllib.error
 import urllib.request
 
@@ -28,7 +28,10 @@ class SQLiteOutbox:
     def __init__(self, db_path: Path | str):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        # Paho enqueues on its network thread while the main loop flushes.
+        self._db_lock = Lock()
+        self._flush_lock = Lock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         for table in TABLES:
@@ -42,19 +45,21 @@ class SQLiteOutbox:
         self._conn.commit()
 
     def journal_mode(self) -> str:
-        row = self._conn.execute("PRAGMA journal_mode;").fetchone()
-        return str(row[0]).lower() if row else ""
+        with self._db_lock:
+            row = self._conn.execute("PRAGMA journal_mode;").fetchone()
+            return str(row[0]).lower() if row else ""
 
     def _enqueue(self, table: str, ts: float, payload: Dict[str, Any]) -> int:
         if table not in TABLES:
             raise ValueError(f"unsupported table: {table}")
         body = json.dumps(payload, allow_nan=False, separators=(",", ":"))
-        cur = self._conn.execute(
-            f"INSERT INTO {table} (ts, payload, synced) VALUES (?, ?, 0)",
-            (float(ts), body),
-        )
-        self._conn.commit()
-        return int(cur.lastrowid)
+        with self._db_lock, self._conn:
+            cur = self._conn.execute(
+                f"INSERT INTO {table} (ts, payload, synced) VALUES (?, ?, 0)",
+                (float(ts), body),
+            )
+            assert cur.lastrowid is not None
+            return cur.lastrowid
 
     def enqueue_telemetry(self, ts: float, payload: Dict[str, Any]) -> int:
         return self._enqueue("telemetry_raw", ts, payload)
@@ -69,11 +74,12 @@ class SQLiteOutbox:
         return self._enqueue("model_accuracy", ts, payload)
 
     def pending_counts(self) -> Dict[str, int]:
-        counts = {}
-        for table in TABLES:
-            row = self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE synced = 0").fetchone()
-            counts[table] = int(row[0]) if row else 0
-        return counts
+        with self._db_lock:
+            counts = {}
+            for table in TABLES:
+                row = self._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE synced = 0").fetchone()
+                counts[table] = int(row[0]) if row else 0
+            return counts
 
     def flush_table(
         self,
@@ -89,10 +95,16 @@ class SQLiteOutbox:
         if not re.fullmatch(r"[a-z]{20}", project_ref) or not service_key or any(c.isspace() for c in service_key):
             raise ValueError("invalid Supabase credentials")
 
-        rows = self._conn.execute(
-            f"SELECT id, ts, payload FROM {table} WHERE synced = 0 ORDER BY id ASC LIMIT ?",
-            (int(limit),),
-        ).fetchall()
+        # Serialize senders, but never hold the SQLite lock over HTTP.
+        with self._flush_lock:
+            return self._send_batch(table, project_ref, service_key, limit, opener)
+
+    def _send_batch(self, table, project_ref, service_key, limit, opener):
+        with self._db_lock:
+            rows = self._conn.execute(
+                f"SELECT id, ts, payload FROM {table} WHERE synced = 0 ORDER BY id ASC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
         if not rows:
             return {"table": table, "sent": 0, "remaining": 0, "ok": True}
 
@@ -125,9 +137,10 @@ class SQLiteOutbox:
             return {"table": table, "sent": 0, "remaining": self.pending_counts()[table], "ok": False}
 
         placeholders = ",".join("?" for _ in ids)
-        self._conn.execute(f"UPDATE {table} SET synced = 1 WHERE id IN ({placeholders})", ids)
-        self._conn.commit()
+        with self._db_lock, self._conn:
+            self._conn.execute(f"UPDATE {table} SET synced = 1 WHERE id IN ({placeholders})", ids)
         return {"table": table, "sent": len(ids), "remaining": self.pending_counts()[table], "ok": True}
 
     def close(self):
-        self._conn.close()
+        with self._flush_lock, self._db_lock:
+            self._conn.close()

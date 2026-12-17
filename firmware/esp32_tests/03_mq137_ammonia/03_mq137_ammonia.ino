@@ -4,15 +4,8 @@
  * Proves: ADC sampling works, warm-up behaviour is visible, and a
  *         rough NH3 ppm can be computed from Rs/R0.
  *
- * Wiring:  MQ-137 VCC -> 5V (Vin pin), GND -> GND, A0/Aout -> GPIO 34
- *          (GPIO 34 is input-only, ADC1 - safe with WiFi on)
- *
- * IMPORTANT calibration notes (honest sensor):
- *  - First ever power-up: burn the sensor 24-48 h (it conditions the
- *    heater). Later sessions need ~5-10 min warm-up.
- *  - R0 must be calibrated in CLEAN AIR: let readings stabilise after
- *    warm-up, note the printed "Rs", set MQ_R0 below to that value
- *    (or in clean air R0 = Rs, since ppm ~ 0).
+ * Never connect 5V AOUT or DO directly to a 3.3V input. Verify protection
+ * and calibrate using a reference before using these indicative values.
  *  - MQ-137 is a semiconductor gas sensor: it cross-reacts with VOCs,
  *    alcohol, CO2 shifts, humidity. Values are INDICATIVE (the 25 ppm
  *    vent / 50 ppm critical bands), not lab-grade. The Pi-side schema
@@ -27,8 +20,8 @@
 const uint8_t MQ_PIN = 34;         // ADC1_CH6, input-only
 const float   ADC_MAX = 4095.0f;   // 12-bit ADC
 const float   VCC = 3.3f;
-const float   MQ_RL = 1.0f;        // module load resistor in kOhm (check yours!)
-const float   MQ_R0 = 10.0f;       // kOhm in clean air - CALIBRATE (see header)
+const float   MQ_RL = 0.0f;        // module load resistor in kOhm (check yours!)
+const float   MQ_R0 = 0.0f, ADC_FRACTION = 0.0f;       // kOhm in clean air - CALIBRATE (see header)
 const float   MQ_VC = 5.0f;        // sensor heater/sense voltage (5 V module)
 
 // curve constants for NH3 band (log-log): log(ppm) = m*log(rs/r0) + b
@@ -46,8 +39,10 @@ float readRs() {
     acc += analogRead(MQ_PIN);
     delay(5);
   }
-  float v = (acc / 20.0f) * VCC / ADC_MAX;
-  if (v < 0.01f) return -1;                       // open circuit
+  // Set measured effective RL, R0 and ADC/module voltage fraction first.
+  if (!(MQ_RL > 0 && MQ_R0 > 0 && ADC_FRACTION > 0 && ADC_FRACTION < 1)) return -1;
+  float v = (acc / 20.0f) * VCC / ADC_MAX / ADC_FRACTION;
+  if (v < 0.01f || v >= MQ_VC - 0.01f) return -1;                       // open circuit
   float rs = (MQ_VC - v) * MQ_RL / v;             // sensor resistance in kOhm
   return rs;
 }
@@ -64,6 +59,7 @@ void setup() {
 void loop() {
   uint32_t elapsed = (millis() - t0) / 1000;
   float rs = readRs();
+  if (rs <= 0) { Serial.println("Invalid MQ measurement or missing calibration"); delay(2000); return; }
   float ratio = rs / MQ_R0;
   float ppm = pow(10.0f, CURVE_M * log10f(ratio) + CURVE_B);
 

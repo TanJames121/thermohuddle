@@ -23,7 +23,7 @@ class SensorDaemon:
         trim_limit_c: float = 2.0,
     ):
         self.publish = publish_fn
-        self.controller = SensorDaemonController(cfg)
+        self.controller = SensorDaemonController(cfg or SensorDaemonConfig(fallback_duty_pct=0.0))
         self.brain_watchdog_s = float(brain_watchdog_s)
         self.trim_limit_c = float(trim_limit_c)
         self.brain_trim_c = 0.0
@@ -37,10 +37,34 @@ class SensorDaemon:
                 self.brain_trim_c = val
                 self.last_brain_ts = float(now)
 
+    def receive_trim(self, data, *, now: float):
+        if not isinstance(data, dict):
+            return
+        ts = data.get("ts")
+        trim = data.get("trim_c")
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            return
+        if not isinstance(trim, (int, float)) or not now - self.brain_watchdog_s < ts <= now:
+            return
+        if self.last_brain_ts is None or ts > self.last_brain_ts:
+            self.on_brain_trim(trim, now=ts)
+
     def active_trim(self, now: float) -> float:
-        if self.last_brain_ts is None or (now - self.last_brain_ts) > self.brain_watchdog_s:
+        if self.last_brain_ts is None or not 0 <= now - self.last_brain_ts < self.brain_watchdog_s:
             return 0.0
         return self.brain_trim_c
+
+    def process_sample(self, sample, *, now, day, dt_s=2.0):
+        ts = sample.get('ts')
+        if (sample.get('available') is not True or type(ts) not in (float, int)
+                or not now - 10 <= ts <= now):
+            sample = {}
+        floor = sample.get('floor_c') or {}
+        return self.process_cycle([floor.get(z) for z in 'ABCD'], day=day, now=now,
+            sample_ts=sample.get('ts'), dt_s=dt_s, fan_on=sample.get('fan_on'),
+            p0_ksd301_tripped=sample.get('p0_tripped', False),
+            ambient_temp_c=sample.get('ambient_temp_c'), humidity_pct=sample.get('humidity_pct'),
+            nh3_rel_ppm=sample.get('nh3_rel_ppm'))
 
     def process_cycle(
         self,
@@ -52,6 +76,8 @@ class SensorDaemon:
         ambient_temp_c: Optional[float] = None,
         humidity_pct: Optional[float] = None,
         nh3_rel_ppm: Optional[float] = None,
+        sample_ts: Optional[float] = None,
+        fan_on: Optional[bool] = None,
         p0_ksd301_tripped: bool = False,
     ) -> dict:
         baseline_c = age_baseline_setpoint(day)
@@ -66,7 +92,7 @@ class SensorDaemon:
         )
         env_payload = {
             "v": 1,
-            "ts": round(float(now), 3),
+            "ts": sample_ts if sample_ts is not None else now,
             "day": int(day),
             "baseline_c": baseline_c,
             "trim_c": round(applied_trim, 3),
@@ -76,6 +102,8 @@ class SensorDaemon:
             "ambient_temp_c": ambient_temp_c,
             "humidity_pct": humidity_pct,
             "nh3_rel_ppm": nh3_rel_ppm,
+            "fan_on": fan_on,
+            "observation_only": True,
             "duty_pct": out["duty_pct"],
             "heater_allowed": out["heater_allowed"],
             "p1_tripped": out["p1_tripped"],
@@ -84,7 +112,7 @@ class SensorDaemon:
             "under_temp_alert": out["under_temp_alert"],
         }
         self.publish("thermohuddle/telemetry/env", env_payload)
-        if out["p1_tripped"] or out["probe_fault"] or out["under_temp_alert"]:
+        if out["p0_tripped"] or out["p1_tripped"] or out["probe_fault"] or out["under_temp_alert"]:
             self.publish("thermohuddle/status", {"ts": env_payload["ts"], **out})
         return env_payload
 
@@ -107,33 +135,27 @@ def main() -> int:
     daemon = SensorDaemon(lambda topic, payload: client.publish(topic, json.dumps(payload)))
 
     def on_message(_client, _userdata, msg):
-        if msg.topic == "thermohuddle/control/setpoint":
+        if not msg.retain and msg.topic == "thermohuddle/control/setpoint":
             try:
                 data = json.loads(msg.payload.decode("utf-8", errors="ignore"))
-                daemon.on_brain_trim(data.get("trim_c", 0.0), now=time.time())
+                daemon.receive_trim(data, now=time.time())
             except Exception:
                 pass
 
     client.on_message = on_message
-    client.connect(args.mqtt_host, args.mqtt_port, 30)
-    client.subscribe("thermohuddle/control/setpoint")
+    def on_connect(connected, _userdata, _flags, rc, *_):
+        if rc == 0:
+            connected.subscribe("thermohuddle/control/setpoint")
+
+    client.on_connect = on_connect
+    client.connect_async(args.mqtt_host, args.mqtt_port, 30)
     client.loop_start()
     esp32 = ESP32SerialReader(port=args.serial_port)
     try:
         while True:
             now = time.time()
             sample = esp32.latest(now=now) or {}
-            fc = sample.get("floor_c") or {}
-            readings = [fc.get(z) for z in "ABCD"]
-            daemon.process_cycle(
-                readings,
-                day=args.day,
-                now=now,
-                dt_s=args.interval,
-                ambient_temp_c=sample.get("ambient_temp_c"),
-                humidity_pct=sample.get("humidity_pct"),
-                nh3_rel_ppm=sample.get("nh3_rel_ppm"),
-            )
+            daemon.process_sample(sample, now=now, day=args.day, dt_s=args.interval)
             time.sleep(max(0.5, args.interval))
     except KeyboardInterrupt:
         pass

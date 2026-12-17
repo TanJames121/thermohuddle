@@ -84,6 +84,10 @@ hermes setup
 
 ---
 
+## Current Pi checkpoint — observation only, NO-GO
+
+See [Pi validation](docs/pi-validation.md). The sketch now intentionally has no actuator path. Original checklist below is retained as acceptance criteria, not authorization to energize, purchase, or merge. The sensor runtime overrides the historical 25% simulation fallback with 0% on loss of all probes. Do not apply example resistor values without measuring maximum voltages and loading. Raising ADC supply voltage alone does not protect the ESP32 DO input.
+
 ## 4. Pre-Buy Chick Detection Accuracy Checklist (**0 Live Chicks Needed**)
 
 ### 4.1 Verified Root Causes in `pipeline/chicken_vision.py`
@@ -97,13 +101,14 @@ hermes setup
 8. **Hardcoded `SHA256` & 3-Class Lock** (`L110`, `L126`): Rejects new single-class IR `best.pt`.
 9. **25% Z-Axis Stretch in `CORNER_MAP`** (`L8–L13`): Maps `100 × 80 cm` (`~90 × 70 cm` inset markers) into `[-50, 50]^2`.
 
-### 4.2 Offline Code Upgrades (Doable Now on PC or Pi)
-- [ ] **[ENGINEER]** Make `expected_sha256` and single-class `{0: 'chick'}` configurable in `ChickenVision.__init__` (keep default pinned hash for legacy fallback).
-- [ ] **[ENGINEER]** Add optional `camera_calibration.npz` (`cv2.undistort`) hook before ArUco + YOLO.
-- [ ] **[ENGINEER]** Crop/warp to the ArUco floor ROI **before** YOLO (~`2×` chick pixel resolution) and fix `CORNER_MAP` to true physical cm (verify `cloud_snapshot_bridge.py` `L36` contract).
-- [ ] **[BOTH — Panelist Rec #2b + Engineer]** Wire `assess_frame_lighting_quality(frame)` gate + bounded CLAHE (`clipLimit=2.0`) directly onto the YOLO input frame.
-- [ ] **[BOTH — Panelist Rec #2c + Engineer]** Enforce min-area noise floor alongside `max_box_height_for_day(day)` + tune `iou=0.45–0.55` + add contour/blob area fallback during dense cold pile-ups.
-- [ ] **[ENGINEER]** Add lightweight IoU/ByteTrack centroid association + 3–5 frame median count smoothing.
+### 4.2 Offline code upgrades — implementation, not hardware signoff
+- [x] Configurable checkpoint digest and single-class mapping; keep legacy hash by default.
+- [x] Optional resolution-checked npz undistortion before marker and model inference.
+- [x] Mask/crop the floor; map to 100 × 80 cm with configurable symmetric marker inset. Preserve normalized MQTT coordinates.
+- [x] Lighting rejection, bounded CLAHE, and `augment=False`.
+- [x] Minimum area, growth-dependent maximum height, default IoU 0.50, and advisory contour warning only.
+- [x] IoU associations and five-sample median count; empty detections reset immediately.
+- [ ] Tune these settings against measured optics, real negatives and labeled huddles. No synthetic test establishes recall or physical accuracy.
 
 ### 4.3 Empty-Rig Optics, Calibration & Zero-Chick Dataset (Pi 5)
 - [ ] **[PANELIST Rec #2b]** Mount diffused 850 nm IR emitters evenly overhead (zero center glare, zero dark corners).

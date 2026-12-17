@@ -5,7 +5,7 @@ After=network.target mosquitto.service th-sensord.service
 [Service]
 Type=simple
 WorkingDirectory=%h/thermohuddle
-ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/th_brain_daemon.py
+ExecStart=%h/thermohuddle-ai-env/bin/python3 %h/thermohuddle/pipeline/th_brain_daemon.py
 Restart=always
 RestartSec=3
 

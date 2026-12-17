@@ -1,6 +1,8 @@
 """th-uplink daemon runner wrapping SQLiteOutbox for offline-resilient Supabase sync."""
 import json
 import logging
+import math
+import sqlite3
 import os
 from pathlib import Path
 import time
@@ -23,11 +25,33 @@ class UplinkDaemon:
     def __init__(self, db_path: Path | str):
         self.outbox = SQLiteOutbox(db_path)
 
+    def bind_mqtt(self, client):
+        def on_connect(connected, _userdata, _flags, rc, properties=None):
+            if rc == 0:
+                for topic in TOPIC_TO_TABLE:
+                    connected.subscribe(topic)
+
+        def on_message(_client, _userdata, msg):
+            try:
+                payload = json.loads(msg.payload.decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("expected an object")
+                self.handle_message(msg.topic, payload)
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                logging.warning("Discarding malformed uplink message")
+            except sqlite3.Error:
+                logging.error("Failed to persist uplink message")
+
+        client.on_connect = on_connect
+        client.on_message = on_message
+
     def handle_message(self, topic: str, payload: dict, *, now: Optional[float] = None) -> Optional[str]:
         table = TOPIC_TO_TABLE.get(topic)
         if table is None:
             return None
-        ts = float(payload.get("ts") or (now if now is not None else time.time()))
+        ts = float(payload["ts"] if "ts" in payload else (now if now is not None else time.time()))
+        if not math.isfinite(ts):
+            raise ValueError("invalid timestamp")
         if table == "telemetry_raw":
             self.outbox.enqueue_telemetry(ts, payload)
         elif table == "behavior_windows":
@@ -63,18 +87,8 @@ def main() -> int:
     daemon = UplinkDaemon(args.db)
     client = mqtt.Client()
 
-    def on_message(_client, _userdata, msg):
-        try:
-            payload = json.loads(msg.payload.decode("utf-8", errors="ignore"))
-            if isinstance(payload, dict):
-                daemon.handle_message(msg.topic, payload)
-        except Exception:
-            pass
-
-    client.on_message = on_message
+    daemon.bind_mqtt(client)
     client.connect(args.mqtt_host, args.mqtt_port, 30)
-    for topic in TOPIC_TO_TABLE:
-        client.subscribe(topic)
     client.loop_start()
 
     project_ref = os.environ.get("SUPABASE_PROJECT_REF", "")

@@ -20,6 +20,41 @@ class BrainDaemon:
         self.publish = publish_fn
         self.brain = SupervisoryBrain(cfg)
 
+    def process_latest(self, latest, *, now, resource_zones=()):
+        def fresh(key):
+            data = latest.get(key)
+            if not isinstance(data, dict) or data.get('available', True) is not True:
+                return {}
+            ts = data.get('ts')
+            return data if type(ts) in (int, float) and now-10 <= ts <= now else {}
+
+        def number(x, lo, hi, default=None):
+            return x if type(x) in (int, float) and lo <= x <= hi else default
+
+        env, vis, audio = fresh('env'), fresh('vision'), fresh('audio')
+        points = vis.get('chicks')
+        if not (isinstance(points, list) and len(points) <= 100 and
+                type(vis.get('count')) is int and vis['count'] == len(points) and
+                vis.get('aruco_mapped') is True and all(
+                    isinstance(p, list) and len(p) == 2 and
+                    all(number(x,-50,50) is not None for x in p) for p in points)):
+            points = None
+        if (not points or audio.get('audio_valid') is not True or env.get('fan_on') is not False
+                or number(audio.get('distress_score'), 0, 1) is None
+                or number(audio.get('audio_vote'), -1, 1) is None):
+            audio = {}
+        pv = number(env.get('pv_c'), -40, 85)
+        baseline = number(env.get('baseline_c'), 29, 34)
+        if pv is None or baseline is None or env.get('probe_fault'):
+            points = None
+        day = env.get('day')
+        return self.process_window(now=now, baseline_c=baseline or 34, pv_c=pv,
+            points_cm=points, points_are_normalized_square=True, audio_info=audio,
+            nh3_ppm=number(env.get('nh3_rel_ppm'), 0, 10000),
+            p0_tripped=bool(env.get('p0_tripped')), p1_tripped=bool(env.get('p1_tripped')),
+            ambient_temp_c=number(env.get('ambient_temp_c'), -40, 85),
+            resource_zones=resource_zones, day=day if type(day) is int and 1 <= day <= 14 else 1)
+
     def process_window(
         self,
         *,
@@ -29,7 +64,7 @@ class BrainDaemon:
         points_cm: Optional[Sequence[Sequence[float]]],
         points_are_normalized_square: bool = False,
         audio_info: Optional[dict] = None,
-        nh3_ppm: float = 0.0,
+        nh3_ppm: Optional[float] = None,
         p0_tripped: bool = False,
         p1_tripped: bool = False,
         day: int = 1,
@@ -91,6 +126,10 @@ class BrainDaemon:
             supports["audio"] = float(audio_info.get("distress_score", 0.0))
             votes["audio"] = int(audio_info.get("audio_vote", 0))
 
+        idle = points_cm is None or len(points_cm) < 3
+        if idle:
+            self.brain.trim_c = self.brain.trim_at_cam_loss = 0.0
+            self.brain.history.clear()
         ev = self.brain.evaluate_window(
             now=now,
             baseline_c=baseline_c,
@@ -108,6 +147,9 @@ class BrainDaemon:
             audio_class=audio_class,
             brooding_day=day,
         )
+        if idle and not (p0_tripped or p1_tripped or ev['fan_request']):
+            ev['rule'] = 'IDLE' if points_cm is not None and not len(points_cm) else 'INSUFFICIENT_DATA'
+            ev['confirmed_state'] = ev['rule']
         self.publish("thermohuddle/control/setpoint", {
             "ts": now,
             "trim_c": ev["trim_c"],
@@ -132,7 +174,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mqtt-host", default="localhost")
     parser.add_argument("--mqtt-port", type=int, default=1883)
+    parser.add_argument('--zones', default='[]', help='JSON list of measured [name,x_cm,z_cm,radius_cm]')
     args = parser.parse_args()
+    zones = json.loads(args.zones)
+    if not isinstance(zones, list) or not all(isinstance(z, list) and len(z) == 4 and isinstance(z[0], str) and
+            all(type(n) in (int,float) for n in z[1:]) and abs(z[1]) <= 50 and abs(z[2]) <= 40
+            and 0 < z[3] <= 100 for z in zones):
+        parser.error('invalid resource zones')
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     client = mqtt.Client()
@@ -140,38 +188,32 @@ def main() -> int:
     latest = {"env": None, "vision": None, "audio": None}
 
     def on_message(_client, _userdata, msg):
+        if msg.retain:
+            return
         try:
             data = json.loads(msg.payload.decode("utf-8", errors="ignore"))
         except Exception:
             return
         if msg.topic == "thermohuddle/telemetry/env":
             latest["env"] = data
-        elif msg.topic == "thermohuddle/inference/window":
+        elif msg.topic == "thermohuddle/telemetry/vision":
             latest["vision"] = data
         elif msg.topic == "thermohuddle/telemetry/audio":
             latest["audio"] = data
 
+    def on_connect(connected, _userdata, _flags, rc, *_):
+        if rc == 0:
+            for topic in ['env', 'vision', 'audio']:
+                connected.subscribe('thermohuddle/telemetry/' + topic)
+
+    client.on_connect = on_connect
     client.on_message = on_message
-    client.connect(args.mqtt_host, args.mqtt_port, 30)
-    for t in ("thermohuddle/telemetry/env", "thermohuddle/inference/window", "thermohuddle/telemetry/audio"):
-        client.subscribe(t)
+    client.connect_async(args.mqtt_host, args.mqtt_port, 30)
     client.loop_start()
     try:
         while True:
             time.sleep(30.0)
-            env = latest["env"] or {}
-            vis = latest["vision"] or {}
-            daemon.process_window(
-                now=time.time(),
-                baseline_c=float(env.get("baseline_c", 34.0)),
-                pv_c=env.get("pv_c"),
-                points_cm=vis.get("chicks"),
-                points_are_normalized_square=True,
-                audio_info=latest["audio"],
-                nh3_ppm=float(env.get("nh3_rel_ppm") or 0.0),
-                p0_tripped=bool(env.get("p0_tripped", False)),
-                p1_tripped=bool(env.get("p1_tripped", False)),
-            )
+            daemon.process_latest(latest.copy(), now=time.time(), resource_zones=zones)
     except KeyboardInterrupt:
         pass
     finally:

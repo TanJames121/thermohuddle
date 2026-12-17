@@ -5,7 +5,7 @@ After=network.target mosquitto.service
 [Service]
 Type=simple
 WorkingDirectory=%h/thermohuddle
-ExecStart=/usr/bin/python3 %h/thermohuddle/pipeline/ai_observer.py
+ExecStart=%h/thermohuddle-ai-env/bin/python3 %h/thermohuddle/pipeline/th_visiond.py --config %h/.config/thermohuddle/vision.json --publish
 Restart=always
 RestartSec=3
 

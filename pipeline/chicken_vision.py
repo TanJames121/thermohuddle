@@ -6,10 +6,10 @@ from pathlib import Path
 import time
 
 CORNER_MAP = {
-    0: (-50.0, -50.0),  # Top-Left
-    1: (50.0, -50.0),   # Top-Right
-    2: (-50.0, 50.0),   # Bottom-Left
-    3: (50.0, 50.0),    # Bottom-Right
+    0: (-50.0, -40.0),  # Top-Left
+    1: (50.0, -40.0),   # Top-Right
+    2: (-50.0, 40.0),   # Bottom-Left
+    3: (50.0, 40.0),    # Bottom-Right
 }
 BOX_PERIMETER_IDS = (0, 1, 3, 2)
 
@@ -22,18 +22,23 @@ def detect_aruco_markers(frame):
     if frame is None or not isinstance(frame, np.ndarray) or frame.ndim < 2:
         return {}
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    # Detect at half scale on HD; restore pixel centers before fitting H.
+    scale = 2 if min(gray.shape) >= 720 and all(n % 2 == 0 for n in gray.shape) else 1
+    if scale == 2:
+        gray = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     parameters = cv2.aruco.DetectorParameters()
     detector = cv2.aruco.ArucoDetector(dictionary, parameters)
 
     centers = {}
-    for candidate in (gray, cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)):
+    for attempt in range(2):
+        candidate = gray if not attempt else cv2.createCLAHE(clipLimit=2.0).apply(gray)
         corners, ids, _ = detector.detectMarkers(candidate)
         if ids is not None:
             for marker_corners, marker_id in zip(corners, ids.flatten()):
                 mid = int(marker_id)
                 if mid in CORNER_MAP and mid not in centers:
-                    pts = marker_corners.reshape(-1, 2)
+                    pts = (marker_corners.reshape(-1, 2) + .5) * scale - .5
                     centers[mid] = (float(pts[:, 0].mean()), float(pts[:, 1].mean()))
         if len(centers) == 4:
             break
@@ -52,9 +57,14 @@ def map_point_homography(cx, cy, homography):
 
 
 class ArucoBoxMapper:
-    """Maps NoIR camera pixel coordinates into the ArUco-bounded brooder box [-50, 50]^2."""
+    """Map pixels to centered physical cm; marker span assumes symmetric inset."""
 
-    def __init__(self):
+    def __init__(self, marker_span_cm=(100, 80)):
+        x, z = marker_span_cm
+        if not (0 < x <= 100 and 0 < z <= 80):
+            raise ValueError('invalid marker spacing')
+        self.targets = [(a*x/100, b*z/80) for a,b in CORNER_MAP.values()]
+        self.misses = 0
         self.homography = None
         self.corner_pixels = {}
         self.frame_shape = None
@@ -73,11 +83,18 @@ class ArucoBoxMapper:
         detected = detect_aruco_markers(frame)
         detected_ids = sorted(detected.keys())
 
-        if len(detected) == 4:
+        self.misses += 1
+        if self.misses > 3 or len(detected) == 4:
+            self.homography = None
+            self.corner_pixels = {}
+        poly = np.asarray([detected[i] for i in BOX_PERIMETER_IDS if i in detected], np.float32)
+        if (len(detected) == 4 and cv2.isContourConvex(poly)
+                and cv2.contourArea(poly) > width * height * 0.01):
             src_pts = np.array([detected[i] for i in (0, 1, 2, 3)], dtype=np.float32)
-            dst_pts = np.array([CORNER_MAP[i] for i in (0, 1, 2, 3)], dtype=np.float32)
+            dst_pts = np.array(self.targets, dtype=np.float32)
             H = cv2.getPerspectiveTransform(src_pts, dst_pts)
             if H is not None and np.isfinite(H).all() and abs(float(np.linalg.det(H))) > 1e-6:
+                self.misses = 0
                 self.homography = H
                 self.corner_pixels = {
                     mid: [round(px, 1), round(py, 1)] for mid, (px, py) in detected.items()
@@ -105,6 +122,35 @@ class ArucoBoxMapper:
         }
 
 
+class BoxTracks:
+    """One-to-one greedy IoU association. Median never fabricates locations."""
+    def __init__(self):
+        self.previous = {}
+        self.serial = 0
+        self.counts = []
+
+    def step(self, rows):
+        from statistics import median_low
+        remaining = self.previous.copy()
+        ids = []
+        for x, y, r, b, *_ in rows:
+            best, key = .2, None
+            for k, (u, v, s, t, *_) in remaining.items():
+                area = max(0, min(r,s)-max(x,u)) * max(0, min(b,t)-max(y,v))
+                iou = area / ((r-x)*(b-y) + (s-u)*(t-v) - area)
+                if iou > best:
+                    best, key = iou, k
+            if key is None:
+                self.serial += 1
+                key = self.serial
+            else:
+                del remaining[key]
+            ids.append(key)
+        self.previous = dict(zip(ids, rows))
+        self.counts = (self.counts + [len(rows)])[-5:] if rows else []
+        return ids, median_low(self.counts) if self.counts else 0
+
+
 class ChickenVision:
     """Load only the audited, revision-pinned checkpoint, never arbitrary pickle."""
     SHA256 = '3b11fc21f667e582e1d2c28ea209473a43508a6f34c9ae15ee6b585cd5a11581'
@@ -113,21 +159,43 @@ class ChickenVision:
     # trained to reject (no negative images). Size, unlike appearance, cannot lie.
     MAX_BOX_HEIGHT_FRAC = 0.30
 
-    def __init__(self, checkpoint, confidence=.30, image_size=640, iou=.60, agnostic_nms=True):
+    def __init__(self, checkpoint, confidence=.30, image_size=640, iou=.50, agnostic_nms=True,
+                 *, expected_sha256=None, single_class=False, calibration=None,
+                 marker_span_cm=(100, 80), day=1, min_area=16):
         import torch
         from ultralytics import YOLO
         checkpoint = Path(checkpoint)
-        if hashlib.sha256(checkpoint.read_bytes()).hexdigest() != self.SHA256:
+        digest = self.SHA256 if expected_sha256 is None else expected_sha256
+        if hashlib.sha256(checkpoint.read_bytes()).hexdigest() != digest:
             raise ValueError('camera checkpoint hash differs from verified Hub revision')
         if not 0 < confidence <= 1 or not 0 < iou <= 1 or image_size < 32:
             raise ValueError('invalid inference configuration')
         torch.set_num_threads(2)
         self.model = YOLO(str(checkpoint), task='detect')
-        if self.model.names != {0: 'Healthy_chick', 1: 'Lame_chick', 2: 'chick'}:
+        names = {0: 'chick'} if single_class else {0: 'Healthy_chick', 1: 'Lame_chick', 2: 'chick'}
+        if self.model.names != names:
             raise ValueError('unexpected camera class mapping')
         self.confidence, self.image_size = confidence, image_size
         self.iou, self.agnostic_nms = iou, bool(agnostic_nms)
-        self.aruco_mapper = ArucoBoxMapper()
+        self.aruco_mapper = ArucoBoxMapper(marker_span_cm)
+        self.tracker = BoxTracks()
+        self.single_class = single_class
+        self.day = day
+        if not 0 < min_area < float('inf'):
+            raise ValueError('invalid minimum area')
+        self.min_area = min_area
+        self.lens = None
+        self.maps = None
+        if calibration:
+            import numpy as np
+            with np.load(Path(calibration).expanduser(), allow_pickle=False) as data:
+                k = data['camera_matrix'].astype(float)
+                d = data['dist_coeffs'].astype(float).ravel()
+                size = tuple(data['image_size'].tolist())
+            if (k.shape != (3,3) or not np.isfinite(k).all() or min(k[0,0], k[1,1]) <= 0
+                    or d.size not in (4,5,8,12,14) or not np.isfinite(d).all()):
+                raise ValueError('invalid lens calibration')
+            self.lens = k, d, size
 
     def predict(self, frame):
         import numpy as np
@@ -136,21 +204,62 @@ class ChickenVision:
                 or min(frame.shape[:2]) < 1):
             raise ValueError('expected nonempty uint8 BGR frame')
         start = time.monotonic()
-        aruco_info = self.aruco_mapper.update(frame)
-        result = self.model.predict(frame, conf=self.confidence,
-                                    iou=self.iou, agnostic_nms=self.agnostic_nms,
-                                    imgsz=self.image_size, device='cpu',
-                                    augment=True,
-                                    max_det=1000, verbose=False)[0]
-        rows = result.boxes.data.cpu().tolist()
+        import cv2
         height, width = frame.shape[:2]
-        points, kept_rows = filter_detections(rows, width, height, homography=aruco_info['homography'])
+        if self.lens is not None:
+            k, d, size = self.lens
+            if size != (width, height):
+                raise ValueError('camera resolution differs from calibration')
+            if self.maps is None:
+                self.maps = cv2.initUndistortRectifyMap(k, d, None, k, size, cv2.CV_16SC2)
+            frame = cv2.remap(frame, *self.maps, cv2.INTER_LINEAR)
+        aruco_info = self.aruco_mapper.update(frame)
+        h = aruco_info['homography']
+        x = y = 0
+        roi = frame
+        if h is not None:
+            floor = np.float32([list(CORNER_MAP.values())])
+            quad = cv2.perspectiveTransform(floor, np.linalg.inv(h))[0]
+            x, y = np.maximum(0, np.floor(quad.min(axis=0)).astype(int)).tolist()
+            r, b = np.minimum([width,height], np.ceil(quad.max(axis=0)).astype(int)).tolist()
+            roi = frame[y:b,x:r].copy()
+            mask = np.zeros(roi.shape[:2], np.uint8)
+            cv2.fillConvexPoly(mask, np.int32(quad[[0,1,3,2]] - [x,y]), 255)
+            roi[mask == 0] = 0
+        # Sample luminance, not full-resolution float64 RGB, on the Pi.
+        quality = assess_frame_lighting_quality(cv2.cvtColor(roi[::4, ::4], cv2.COLOR_BGR2GRAY))
+        rows = []
+        pileup = False
+        if quality['lighting_ok']:
+            lab = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+            lab[:,:,0] = cv2.createCLAHE(clipLimit=2.0).apply(lab[:,:,0])
+            enhanced = cv2.cvtColor(lab, cv2.COLOR_YCrCb2BGR)
+            result = self.model.predict(enhanced, conf=self.confidence,
+                                        iou=self.iou, agnostic_nms=self.agnostic_nms,
+                                        imgsz=self.image_size, device='cpu', augment=False,
+                                        max_det=1000, verbose=False)[0]
+            for left, top, right, bottom, conf, cls in result.boxes.data.cpu().tolist():
+                rows.append([left+x, top+y, right+x, bottom+y, conf, cls])
+            if h is not None:
+                # Advisory only: a large bright connected component may be a feeder.
+                _, binary = cv2.threshold(lab[:,:,0], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                pileup = any(.06 <= cv2.contourArea(c)/binary.size <= .4 for c in contours)
+        points, kept_rows = filter_detections(
+            rows, width, height, homography=h, min_area=self.min_area,
+            max_box_height_frac=max_box_height_for_day(self.day)*roi.shape[0]/height)
+        track_ids, smoothed = self.tracker.step(kept_rows)
         tally = Counter(int(r[5]) for r in kept_rows)
         healthy, lame = tally.get(0, 0), tally.get(1, 0)
         return {'count': len(points), 'chicks': points, 'boxes': kept_rows,
                 'aruco_pixels': aruco_info['corners_px'],
                 'aruco_detected_pixels': aruco_info['detected_pixels'],
-                'vision': {'model': 'ChickDetector-YOLOv8n',
+                'vision': {'model': 'single-class-chick' if self.single_class else 'ChickDetector-YOLOv8n',
+                           'available': quality['lighting_ok'],
+                           'lighting_ok': quality['lighting_ok'],
+                           'lighting_reason': quality['reason'],
+                           'raw_count': len(points), 'smoothed_count': smoothed,
+                           'track_ids': track_ids, 'possible_pileup': pileup,
                            'confidence_min': self.confidence,
                            'inference_ms': round((time.monotonic() - start) * 1000, 2),
                            'coordinate_system': 'uncalibrated_camera',
@@ -160,7 +269,7 @@ class ChickenVision:
                            'aruco_corners': aruco_info['corners_norm'],
                            'classes': {self.model.names[k]: v for k, v in tally.items()},
                            'lame_ratio': round(lame / (healthy + lame), 4)
-                                         if healthy + lame else None}}
+                                         if not self.single_class and healthy + lame else None}}
 
 
 def max_box_height_for_day(day: int) -> float:
@@ -191,7 +300,7 @@ def assess_frame_lighting_quality(frame) -> dict:
     return {"lighting_ok": True, "reason": "ok", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
 
 
-def filter_detections(rows, width, height, homography=None, clip_to_box=True, max_box_height_frac=None):
+def filter_detections(rows, width, height, homography=None, clip_to_box=True, max_box_height_frac=None, min_area=0):
     if width <= 0 or height <= 0:
         raise ValueError('invalid frame dimensions')
     frac = ChickenVision.MAX_BOX_HEIGHT_FRAC if max_box_height_frac is None else float(max_box_height_frac)
@@ -202,7 +311,7 @@ def filter_detections(rows, width, height, homography=None, clip_to_box=True, ma
         x1, y1, x2, y2, confidence, cls = row
         if not all(math.isfinite(v) for v in (x1, y1, x2, y2, confidence, cls)):
             raise ValueError('non-finite detection')
-        if x2 <= x1 or y2 <= y1 or (y2 - y1) > cls_limit:
+        if x2 <= x1 or y2 <= y1 or (y2-y1)*(x2-x1) < min_area or (y2 - y1) > cls_limit:
             continue
         cx = min(width, max(0, (x1 + x2) / 2))
         cy = min(height, max(0, (y1 + y2) / 2))
@@ -210,6 +319,7 @@ def filter_detections(rows, width, height, homography=None, clip_to_box=True, ma
             bx, bz = map_point_homography(cx, cy, homography)
             if not (math.isfinite(bx) and math.isfinite(bz)):
                 continue
+            bz *= 1.25  # normalized transport only: +/-40 cm -> +/-50
             if clip_to_box:
                 if abs(bx) > 55.0 or abs(bz) > 55.0:
                     continue
