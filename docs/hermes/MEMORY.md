@@ -1,0 +1,9 @@
+# Hermes Long-Term Memory — ThermoHuddle
+
+- **Project:** ThermoHuddle undergraduate CpE thesis (RTU) — Closed-loop smart chick brooder using overhead 850 nm NoIR vision, 16 kHz INMP441 MFCC audio, 4x DS18B20 + DHT22 + MQ-137 ESP32 sensors, and cascade control (Outer behavioral FSM `th_brain` -> Inner PID `th_sensord`).
+- **GitHub Repo:** `https://github.com/TanJames121/thermohuddle` | Active branch: `fix/offline-core-and-audit` (PR #2). Never merge PR #1 (it removes behavioral trim).
+- **Obsidian Vault Path:** `~/thermohuddle/docs/vault` (`OBSIDIAN_VAULT_PATH`). Master checklist: `~/thermohuddle/THERMOHUDDLE_TODO.md`.
+- **Current Hardware Constraint:** **0 live chicks yet.** Everything must pass the Pre-Buy Go/No-Go Gate on an empty rig + plush/cardboard decoys + IR-simulated training + empty-box negatives before buying the 20 chicks.
+- **Panelist Attribution:** Panelists (Dr. Bunag, Engr. Purisima, Engr. Licsi, Dr. Gomez) required: 24/7 Lighting Independence (850 nm NIR), Growth Adaptation (Day 1-14 `5.5->12.0 cm`), Feeding/Drinking Bias suppression, Dispersion + Comfort Score + Cascade Control, Tropical PH ambient cooling limit, and 5-daemon system architecture. All core logic is coded and unit-tested (`64` Python tests, `20` Node checks).
+- **Engineer Vision Fixes Pending:** Unlock `ChickenVision.SHA256` & collapse 3 classes -> 1 `'chick'`, add `cv2.undistort()`, pre-YOLO ArUco floor crop + true metric `CORNER_MAP`, pre-YOLO CLAHE + `assess_frame_lighting_quality()`, min-area floor + huddle blob fallback, ByteTrack/median smoother, and Pi 5 NCNN/ONNX export (`augment=False`, `<= 150 ms/frame`).
+- **Critical Hardware Blockers Before Power-On:** `5 V` MQ-137 -> `3.3 V` ADS1115/ESP32 divider, measure physical `RL_KOHM` (`47k` vs `1k`), bench-map `45 C` KSD301 offset, prefer zero-cross burst/SSR over phase-angle TRIAC, unify ESP32 pins to Fig 4.7 (`DS18B20=4`, `DHT22=15`, `I2C=21/22`, `Dimmer=18/19`, `Relay=26/27`).
