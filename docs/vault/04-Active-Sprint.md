@@ -45,6 +45,7 @@
   - Filed [[02-Technical-Audit/Panelist-Recommendations-Map]] & [[Inbox/Panelist-Recommendations-Raw]].
 - [x] **Harsh Critic Defense Audit Filed:** [[02-Technical-Audit/Harsh-Critic-Defense-Audit]]
 - [x] **Pre-Buy Chick Detection Plan + Archify Diagram (`2026-12-17`):** [[02-Technical-Audit/Chick-Detection-Accuracy-Plan]] and [chick-detection-accuracy.html](01-Architecture/chick-detection-accuracy.html) (Zero-Chick Pre-Buy workflow + Panelist vs Engineer attribution; `tt-a1i/archify` v3.3.5 `validate`/`deliver`/`check`/`browser-check` PASS).
+- [x] **Roboflow Chick Training Notebook (`2026-12-17`):** Created `notebooks/train_chick_detector_roboflow.ipynb` (Colab/Jupyter 12-cell YOLOv8n pipeline pulling Roboflow Universe chick datasets, single-class `chick` remap, 850 nm IR-sim + CLAHE, optional empty-brooder hard negatives + synthetic copy-paste, Count MAE + FP gate, and Pi 5 PT/ONNX/NCNN export; JSON/AST + synthetic data-prep smoke test PASS).
 
 ## Remaining Queue
 - [ ] **Hardware-Blocked (Wait for Pi 5 + ESP32):** Fix `5 V` MQ-137 → `3.3 V` ADS1115/ESP32 voltage divider, unify ESP32 pins to Fig 4.7 (`ThermohaddleDht22Mq_nov13a.ino` + `DIM:<0-100>`), bench-characterize KSD301 offset + `RL_KOHM`, benchmark Pi 5 YOLO `augment=False` vs `True`, and wire INMP441 ALSA/sounddevice capture into `th_audiod_core.py`.
