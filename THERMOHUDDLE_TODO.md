@@ -5,8 +5,9 @@
 
 - **Thesis:** *ThermoHuddle: Behavioral Thermal Comfort Inference via Spatial Dispersion Analysis and Cascade Control for Closed-Loop Smart Brooders* (Rizal Technological University)
 - **Repository:** `https://github.com/TanJames121/thermohuddle`
-- **Active Branch / PR:** `fix/offline-core-and-audit` (**[PR #2](https://github.com/TanJames121/thermohuddle/pull/2)** — **MERGE THIS**, **CLOSE [PR #1](https://github.com/TanJames121/thermohuddle/pull/1) WITHOUT MERGING** because PR #1 strips out behavioral trim `sp = base`)
-- **Hardware Status:** **0 live chicks yet.** Raspberry Pi 5 + ESP32 rig must pass every **Pre-Buy Go/No-Go Gate** below **before** buying the 20 chicks.
+- **Observation branch:** `feature/pi-eyes-ears-integration` from `fix/offline-core-and-audit`. No merge or deployment approval.
+- **Experiment:** One brooder, three successive cycles of 12 chicks (36 total), no separate biological control group. Proposed survival target >90%; cycle duration undecided. Cycle 1 advisory calibration permits human-reviewed changes. Freeze models, thresholds and configuration for validation in Cycle 2 and replication in Cycle 3. Batch size is never a visible-count label.
+- **Hardware Status:** **0 live chicks yet.** Raspberry Pi 5 + ESP32 rig must pass every **Pre-Buy Go/No-Go Gate** below **before** buying any chicks.
 - **Interactive Archify Diagram:** [docs/vault/01-Architecture/chick-detection-accuracy.html](docs/vault/01-Architecture/chick-detection-accuracy.html)
 - **Portable Obsidian Vault:** [docs/vault/00-Index.md](docs/vault/00-Index.md)
 
@@ -84,7 +85,13 @@ hermes setup
 
 ---
 
-## Current Pi checkpoint — observation only, NO-GO
+## Eyes and Ears — observation only, NO-GO
+
+- [x] Verify YOLO11n single-class PT/ONNX/NCNN and TinyDistressCNN ONNX on the Pi. [Eyes](README_EYES.md) · [Ears](README_EARS.md) · [Optional JSONL contract](docs/calibration-export-schema.md).
+- [ ] Resolve undercount on mixed labeled replay (MAE >1), validate actual camera and mic, test empty scenes, real fan interference and huddles. Calibration exports stay off until approved.
+- [ ] Verify end-to-end latency and perform a supervised 24–72 hour soak before any long-run claim. Retain all physical safeguards.
+
+## Earlier Pi checkpoint — observation only, NO-GO
 
 See [Pi validation](docs/pi-validation.md). The sketch now intentionally has no actuator path. Original checklist below is retained as acceptance criteria, not authorization to energize, purchase, or merge. The sensor runtime overrides the historical 25% simulation fallback with 0% on loss of all probes. Do not apply example resistor values without measuring maximum voltages and loading. Raising ADC supply voltage alone does not protect the ESP32 DO input.
 
@@ -132,7 +139,7 @@ See [Pi validation](docs/pi-validation.md). The sketch now intentionally has no 
 
 ---
 
-## 6. Mandatory Pre-Buy Go/No-Go Gate (**Must Pass BEFORE Buying 20 Chicks**)
+## 6. Mandatory Pre-Buy Go/No-Go Gate (**Must Pass BEFORE Buying Chicks**)
 
 - [ ] **Empty-Box False Positive Gate:** Run 10+ minutes over empty shavings, feeder, drinker, ArUco tags, and waving hand → `0` false positives (`<= 0.05` FP/frame).
 - [ ] **ArUco Metric Ruler + Decoy Gate:** Place `~5.5 cm` plush/cardboard decoys at known cm marks → mapping error `< 1 cm`.
@@ -141,11 +148,11 @@ See [Pi validation](docs/pi-validation.md). The sketch now intentionally has no 
 
 ---
 
-## 7. Day-1 Live Polish & 14-Day Thesis Trial Targets
+## 7. Cycle 1 calibration and trial targets
 
 - [ ] **Optional 30-Min Day-1 Fine-Tune:** Capture 150–300 real overhead 850 nm IR chick frames on Day 1 only if needed to tighten accuracy on live birds.
 - [ ] **Detection Acceptance Targets:** Sparse/Normal `mAP@0.5 >= 0.90`, Cold-Huddle `mAP@0.5 >= 0.80`, Count MAE `<= 1.0` chick.
-- [ ] **14-Day Trial Validation:** `34 °C → 29 °C` schedule, Day 1–14 growth (`5.5 → 12.0 cm`), Cohen's Kappa `>= 0.80`, 4-stage ablation replay (Stages A–D via `pipeline/ablation_replay.py`).
+- [ ] **Existing schedule checks, not a fixed trial duration:** `34 °C → 29 °C` schedule, Day 1–14 growth (`5.5 → 12.0 cm`), Cohen's Kappa `>= 0.80`, 4-stage ablation replay (Stages A–D via `pipeline/ablation_replay.py`).
 
 ---
 

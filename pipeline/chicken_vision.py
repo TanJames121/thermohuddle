@@ -162,16 +162,22 @@ class ChickenVision:
     def __init__(self, checkpoint, confidence=.30, image_size=640, iou=.50, agnostic_nms=True,
                  *, expected_sha256=None, single_class=False, calibration=None,
                  marker_span_cm=(100, 80), day=1, min_area=16):
-        import torch
-        from ultralytics import YOLO
         checkpoint = Path(checkpoint)
         digest = self.SHA256 if expected_sha256 is None else expected_sha256
         if hashlib.sha256(checkpoint.read_bytes()).hexdigest() != digest:
             raise ValueError('camera checkpoint hash differs from verified Hub revision')
         if not 0 < confidence <= 1 or not 0 < iou <= 1 or image_size < 32:
             raise ValueError('invalid inference configuration')
-        torch.set_num_threads(2)
-        self.model = YOLO(str(checkpoint), task='detect')
+        self.digest = digest
+        self.backend = 'ncnn' if checkpoint.suffix == '.bin' else checkpoint.suffix.lstrip('.')
+        if self.backend in ('onnx','ncnn'):
+            from eyes_backend import Export
+            self.model = Export(checkpoint, digest, image_size)
+        else:
+            import torch
+            from ultralytics import YOLO
+            torch.set_num_threads(2)
+            self.model = YOLO(str(checkpoint), task='detect')
         names = {0: 'chick'} if single_class else {0: 'Healthy_chick', 1: 'Lame_chick', 2: 'chick'}
         if self.model.names != names:
             raise ValueError('unexpected camera class mapping')
@@ -230,15 +236,20 @@ class ChickenVision:
         quality = assess_frame_lighting_quality(cv2.cvtColor(roi[::4, ::4], cv2.COLOR_BGR2GRAY))
         rows = []
         pileup = False
+        scores = None
         if quality['lighting_ok']:
             lab = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
             lab[:,:,0] = cv2.createCLAHE(clipLimit=2.0).apply(lab[:,:,0])
             enhanced = cv2.cvtColor(lab, cv2.COLOR_YCrCb2BGR)
-            result = self.model.predict(enhanced, conf=self.confidence,
-                                        iou=self.iou, agnostic_nms=self.agnostic_nms,
-                                        imgsz=self.image_size, device='cpu', augment=False,
-                                        max_det=1000, verbose=False)[0]
-            for left, top, right, bottom, conf, cls in result.boxes.data.cpu().tolist():
+            if self.backend in ('onnx','ncnn'):
+                detections, scores = self.model.detect(enhanced, self.confidence, self.iou)
+            else:
+                result = self.model.predict(enhanced, conf=self.confidence,
+                                            iou=self.iou, agnostic_nms=self.agnostic_nms,
+                                            imgsz=self.image_size, device='cpu', augment=False,
+                                            max_det=1000, verbose=False)[0]
+                detections = result.boxes.data.cpu().tolist()
+            for left, top, right, bottom, conf, cls in detections:
                 rows.append([left+x, top+y, right+x, bottom+y, conf, cls])
             if h is not None:
                 # Advisory only: a large bright connected component may be a feeder.
@@ -252,7 +263,7 @@ class ChickenVision:
         tally = Counter(int(r[5]) for r in kept_rows)
         healthy, lame = tally.get(0, 0), tally.get(1, 0)
         return {'count': len(points), 'chicks': points, 'boxes': kept_rows,
-                'aruco_pixels': aruco_info['corners_px'],
+                'candidate_scores': scores, 'aruco_pixels': aruco_info['corners_px'],
                 'aruco_detected_pixels': aruco_info['detected_pixels'],
                 'vision': {'model': 'single-class-chick' if self.single_class else 'ChickDetector-YOLOv8n',
                            'available': quality['lighting_ok'],

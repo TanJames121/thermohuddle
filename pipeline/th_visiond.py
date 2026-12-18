@@ -58,13 +58,27 @@ def main():
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--publish', action='store_true')
     parser.add_argument('--seconds', type=int, default=0, help='0 runs until stopped')
+    import calibration_export
+    calibration_export.add_options(parser)
+    parser.add_argument('--cadence', type=float, default=1., help='minimum seconds per frame')
     args = parser.parse_args()
     if args.seconds < 0:
         parser.error('negative duration')
     from chicken_vision import ChickenVision
     from picamera2 import Picamera2
     cfg = json.loads(args.config.read_text())
-    detector = ChickenVision(Path(cfg['checkpoint']).expanduser(), **cfg.get('detector', {}))
+    if 'model_dir' in cfg:
+        from eyes_backend import load
+        detector = load(cfg['model_dir'], **cfg.get('detector', {}))
+    else:
+        detector = ChickenVision(Path(cfg['checkpoint']).expanduser(), **cfg.get('detector', {}))
+    exporter = calibration_export.optional(args, 'vision', {
+        'name':'YOLO11n' if 'model_dir' in cfg else 'custom',
+        'version':'vision_v1' if 'model_dir' in cfg else None, 'sha256':detector.digest},
+        dict(backend=detector.backend, image_size=detector.image_size, confidence=detector.confidence,
+             iou=detector.iou, min_area=detector.min_area, day=detector.day,
+             agnostic_nms=detector.agnostic_nms, augment=False,
+             marker_targets_cm=detector.aruco_mapper.targets, lens=detector.lens is not None))
     controls = {'AeEnable': False, 'AwbEnable': False,
                 'ExposureTime': int(cfg['exposure_us']), 'AnalogueGain': float(cfg['gain'])}
     if not 0 < controls['ExposureTime'] <= 33000 or not 1 <= controls['AnalogueGain'] <= 16:
@@ -90,10 +104,13 @@ def main():
                 now = time.monotonic()
                 msg = observation(result, ts, (now - before) * 1000)
                 run.add(msg, now)
+                if exporter:
+                    exporter.write(ts, result, msg['latency_ms'])
                 if client is not None:
                     client.publish(TOPIC, json.dumps(msg, allow_nan=False), retain=False)
                 if run.frames == 1 or run.frames % 100 == 0:
                     print(json.dumps(run.report()), flush=True)
+                time.sleep(max(0, args.cadence - (time.monotonic()-before)))
         except KeyboardInterrupt:
             pass
         finally:

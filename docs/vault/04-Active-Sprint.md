@@ -3,7 +3,13 @@
 **Last Updated:** `2026-12-13`
 **Repo:** `e:\Thermo\thermohuddle` (`fix/offline-core-and-audit` @ `7b3d52b`, PR: https://github.com/TanJames121/thermohuddle/pull/2)
 
-## Current Pi checkpoint (supersedes historical queue)
+## Eyes and Ears observation branch
+
+`feature/pi-eyes-ears-integration` from `7d90013`. [Vision](../../README_EYES.md), [audio](../../README_EARS.md), [import schema](../calibration-export-schema.md). Both models run offline. Aggregate bench timing is not field accuracy. Count MAE failed on the mixed local set. Camera enumeration failed, ALSA input enumerated, field tests and long soak pending. No hardware or calibration collection enabled.
+
+One brooder, 12 chicks per cycle × 3 successive cycles = 36, duration undecided, no separate biological control group, proposed survival >90%. Cycle 1 human-reviewed advisory development; Cycles 2 and 3 use the same frozen models and thresholds for validation and replication. Never use expected headcount as ground truth.
+
+## Earlier Pi checkpoint
 
 [Pi validation and blockers](../pi-validation.md). Offline interlocks, dedicated vision topic, configurable floor mapping, advisory tracking, input freshness and observation-only sensor firmware are implemented. Do not treat synthetic timing or software tests as physical clearance. All pre-buy gates remain open. The Pi suite passed 96 Python tests and 20 + 11 JavaScript checks. Serial timestamps expire after ten seconds, missing NH3 is explicitly unavailable, and unknown fan feedback masks audio. The offline outage simulation covered four tables, not a live Supabase deployment.
 

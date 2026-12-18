@@ -1,0 +1,6 @@
+{
+  "model_dir": "~/thermohuddle-models/vision_v1",
+  "exposure_us": 5000,
+  "gain": 2.0,
+  "detector": {"backend": "onnx", "image_size": 640, "confidence": 0.40, "iou": 0.50}
+}
