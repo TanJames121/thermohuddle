@@ -145,4 +145,4 @@ class Observation(unittest.TestCase):
             self.assertIsNone(last['human_labels'])
             self.assertNotIn('samples', str(last))
             self.assertIsNone(last['prediction']['cnn_vote'])
-            self.assertEqual(last['schema_version'],1)
+            self.assertEqual(last['schema_version'],2)

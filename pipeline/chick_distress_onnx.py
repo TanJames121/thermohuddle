@@ -33,9 +33,13 @@ def probability(logits):
 
 
 class Vote:
-    def __init__(self, threshold=.9059):
-        self.threshold = threshold
-        self.history = deque(maxlen=5)
+    def __init__(self, threshold=.9059, k=3, n=5):
+        if not (0 < threshold <= 1) or not (isinstance(k, int) and isinstance(n, int) and 1 <= k <= n <= 10):
+            raise ValueError('invalid vote parameters')
+        self.threshold = float(threshold)
+        self.k = k
+        self.n = n
+        self.history = deque(maxlen=n)
         self.last = None
 
     def reset(self):
@@ -50,11 +54,11 @@ class Vote:
             self.reset()
         self.last = end
         self.history.append(p >= self.threshold)
-        return sum(self.history) >= 3 if len(self.history) == 5 else None
+        return sum(self.history) >= self.k if len(self.history) == self.n else None
 
 
 class Distress:
-    def __init__(self, directory):
+    def __init__(self, directory, *, threshold=None, vote_k=None, vote_n=None):
         root = Path(directory).expanduser()
         manifest = json.loads((root/'model_manifest.json').read_text())
         validate(manifest)
@@ -73,7 +77,12 @@ class Distress:
                 or out.type != inp.type or inp.shape != ['batch', 1, 64, 98]
                 or out.shape != ['batch', 2]):
             raise ValueError('audio tensor signature mismatch')
-        self.vote = Vote(manifest['threshold'])
+        self.digest = SHA
+        self.vote = Vote(
+            manifest['threshold'] if threshold is None else threshold,
+            k=manifest['vote']['k'] if vote_k is None else vote_k,
+            n=manifest['vote']['n'] if vote_n is None else vote_n,
+        )
 
     def predict(self, samples):
         x = np.asarray(samples, dtype=np.float32)

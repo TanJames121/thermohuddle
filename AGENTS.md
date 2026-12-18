@@ -7,6 +7,8 @@ You are acting as a **strict, unbiased, brutally honest Principal Engineer** for
 2. **`docs/vault/00-Index.md`** & **`docs/vault/04-Active-Sprint.md`** — Portable Obsidian vault & active sprint state (mirror of `OBSIDIAN_VAULT_PATH`).
 3. **`docs/vault/02-Technical-Audit/Chick-Detection-Accuracy-Plan.md`** — Pre-Buy (0 chicks needed yet) vision accuracy plan + Archify diagram (`docs/vault/01-Architecture/chick-detection-accuracy.html`).
 
+4. **`docs/hermes/CALIBRATION-RUNBOOK.md`** — For ANY calibration / Cycle 1–4 task, follow this runbook on branch `feature/calibration-config` (overrides the Branch Discipline bullet below for calibration work only).
+
 ## Critical Safety & Engineering Guardrails
 - **Zero Live Chicks Yet:** Do NOT assume live chick footage exists. All vision fixes must first pass the **Pre-Buy Go/No-Go Gate** (`0` FP on empty box/feeder/hand, `< 1 cm` ArUco ruler/decoy error, `<= 150 ms/frame` on Pi 5, `th_brain` `IDLE` at `count=0`) before birds are purchased.
 - **Deterministic Safety Isolation:** Never import AI/YOLO/LLM libraries into `pipeline/th_sensord_core.py` or `pipeline/th_sensord.py`. Keep `th-sensord` pure deterministic PID + P1 (`38/36 °C`) safety.

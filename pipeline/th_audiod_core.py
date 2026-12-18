@@ -107,6 +107,7 @@ def analyze_vocalization_window(
     now: float = 0.0,
     fan_blank_until: float = 0.0,
     chicks_present: bool = True,
+    quiet_floor_db: float = -55.0,
 ) -> dict:
     """Analyze a 16 kHz audio window with deterministic fan-blanking suppression."""
     if fan_on or (now < fan_blank_until):
@@ -159,7 +160,7 @@ def analyze_vocalization_window(
     level_factor = max(0.0, min(1.0, (level_db + 55.0) / 30.0))
     distress_score = max(0.0, min(1.0, distress_ratio * (0.4 + 0.6 * level_factor)))
 
-    if level_db <= -55.0:
+    if level_db <= quiet_floor_db:
         audio_class = "QUIET"
         audio_vote = 0
         distress = False

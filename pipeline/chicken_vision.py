@@ -1,6 +1,7 @@
 """ChickDetector (3-class YOLOv8n) detections with optional ArUco box mapping."""
 import math
 import hashlib
+import logging
 from collections import Counter
 from pathlib import Path
 import time
@@ -161,13 +162,16 @@ class ChickenVision:
 
     def __init__(self, checkpoint, confidence=.30, image_size=640, iou=.50, agnostic_nms=True,
                  *, expected_sha256=None, single_class=False, calibration=None,
-                 marker_span_cm=(100, 80), day=1, min_area=16):
+                 marker_span_cm=(100, 80), day=1, min_area=16, score_floor=None,
+                 lighting_gates=None):
         checkpoint = Path(checkpoint)
         digest = self.SHA256 if expected_sha256 is None else expected_sha256
         if hashlib.sha256(checkpoint.read_bytes()).hexdigest() != digest:
             raise ValueError('camera checkpoint hash differs from verified Hub revision')
         if not 0 < confidence <= 1 or not 0 < iou <= 1 or image_size < 32:
             raise ValueError('invalid inference configuration')
+        if score_floor is not None and not 0 < score_floor <= 1:
+            raise ValueError('invalid score_floor')
         self.digest = digest
         self.backend = 'ncnn' if checkpoint.suffix == '.bin' else checkpoint.suffix.lstrip('.')
         if self.backend in ('onnx','ncnn'):
@@ -182,6 +186,8 @@ class ChickenVision:
         if self.model.names != names:
             raise ValueError('unexpected camera class mapping')
         self.confidence, self.image_size = confidence, image_size
+        self.score_floor = float(score_floor) if score_floor is not None else None
+        self.lighting_gates = dict(lighting_gates) if lighting_gates is not None else None
         self.iou, self.agnostic_nms = iou, bool(agnostic_nms)
         self.aruco_mapper = ArucoBoxMapper(marker_span_cm)
         self.tracker = BoxTracks()
@@ -233,22 +239,32 @@ class ChickenVision:
             cv2.fillConvexPoly(mask, np.int32(quad[[0,1,3,2]] - [x,y]), 255)
             roi[mask == 0] = 0
         # Sample luminance, not full-resolution float64 RGB, on the Pi.
-        quality = assess_frame_lighting_quality(cv2.cvtColor(roi[::4, ::4], cv2.COLOR_BGR2GRAY))
+        gray_sub = cv2.cvtColor(roi[::4, ::4], cv2.COLOR_BGR2GRAY)
+        quality = assess_frame_lighting_quality(gray_sub, gates=self.lighting_gates)
+        blur_var = round(float(cv2.Laplacian(gray_sub, cv2.CV_64F).var()), 2)
+        quality_summary = {
+            'luma_mean': quality['luma_mean'],
+            'luma_std': quality['luma_std'],
+            'blur_var': blur_var,
+        }
         rows = []
         pileup = False
         scores = None
+        run_conf = min(self.score_floor, self.confidence) if self.score_floor is not None else self.confidence
         if quality['lighting_ok']:
             lab = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
             lab[:,:,0] = cv2.createCLAHE(clipLimit=2.0).apply(lab[:,:,0])
             enhanced = cv2.cvtColor(lab, cv2.COLOR_YCrCb2BGR)
             if self.backend in ('onnx','ncnn'):
-                detections, scores = self.model.detect(enhanced, self.confidence, self.iou)
+                detections, scores = self.model.detect(enhanced, run_conf, self.iou)
             else:
-                result = self.model.predict(enhanced, conf=self.confidence,
+                result = self.model.predict(enhanced, conf=run_conf,
                                             iou=self.iou, agnostic_nms=self.agnostic_nms,
                                             imgsz=self.image_size, device='cpu', augment=False,
                                             max_det=1000, verbose=False)[0]
                 detections = result.boxes.data.cpu().tolist()
+            if len(detections) >= 1000:
+                logging.warning('vision frame hit max_det=1000 at conf=%s', run_conf)
             for left, top, right, bottom, conf, cls in detections:
                 rows.append([left+x, top+y, right+x, bottom+y, conf, cls])
             if h is not None:
@@ -256,19 +272,29 @@ class ChickenVision:
                 _, binary = cv2.threshold(lab[:,:,0], 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
                 contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 pileup = any(.06 <= cv2.contourArea(c)/binary.size <= .4 for c in contours)
-        points, kept_rows = filter_detections(
+        all_points, all_kept = filter_detections(
             rows, width, height, homography=h, min_area=self.min_area,
             max_box_height_frac=max_box_height_for_day(self.day)*roi.shape[0]/height)
+        if self.score_floor is not None:
+            scored_boxes = all_kept
+            kept_rows = apply_counting_threshold(all_kept, self.confidence)
+            points = [p for p, r in zip(all_points, all_kept) if r[4] >= self.confidence]
+        else:
+            scored_boxes = None
+            kept_rows = all_kept
+            points = all_points
         track_ids, smoothed = self.tracker.step(kept_rows)
         tally = Counter(int(r[5]) for r in kept_rows)
         healthy, lame = tally.get(0, 0), tally.get(1, 0)
         return {'count': len(points), 'chicks': points, 'boxes': kept_rows,
+                'scored_boxes': scored_boxes, 'score_floor': self.score_floor,
                 'candidate_scores': scores, 'aruco_pixels': aruco_info['corners_px'],
                 'aruco_detected_pixels': aruco_info['detected_pixels'],
                 'vision': {'model': 'single-class-chick' if self.single_class else 'ChickDetector-YOLOv8n',
                            'available': quality['lighting_ok'],
                            'lighting_ok': quality['lighting_ok'],
                            'lighting_reason': quality['reason'],
+                           'quality': quality_summary,
                            'raw_count': len(points), 'smoothed_count': smoothed,
                            'track_ids': track_ids, 'possible_pileup': pileup,
                            'confidence_min': self.confidence,
@@ -289,9 +315,24 @@ def max_box_height_for_day(day: int) -> float:
     return round(0.30 + 0.08 * ((clamped - 1) / 13.0), 4)
 
 
-def assess_frame_lighting_quality(frame) -> dict:
+def apply_counting_threshold(rows, threshold: float):
+    """Return detection rows whose confidence score is at or above threshold."""
+    return [row for row in rows if row[4] >= threshold]
+
+
+def assess_frame_lighting_quality(frame, gates=None) -> dict:
     """Check NoIR/IR illumination quality without OpenCV dependency."""
     import numpy as np
+
+    defaults = {
+        "min_mean_luma": 15.0,
+        "max_mean_luma": 240.0,
+        "min_std_luma": 5.0,
+        "max_dark_frac": 0.90,
+        "max_bright_frac": 0.85,
+    }
+    if gates:
+        defaults.update(gates)
 
     arr = np.asarray(frame, dtype=float)
     if arr.ndim == 3 and arr.shape[2] >= 3:
@@ -302,13 +343,19 @@ def assess_frame_lighting_quality(frame) -> dict:
     std_luma = float(luma.std())
     dark_frac = float((luma <= 12.0).mean())
     bright_frac = float((luma >= 245.0).mean())
-    if dark_frac > 0.90 or mean_luma < 15.0:
-        return {"lighting_ok": False, "reason": "underexposed_dark", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
-    if bright_frac > 0.85 or mean_luma > 240.0:
-        return {"lighting_ok": False, "reason": "overexposed_glare", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
-    if std_luma < 5.0:
-        return {"lighting_ok": False, "reason": "low_contrast_flat", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
-    return {"lighting_ok": True, "reason": "ok", "luma_mean": round(mean_luma, 2), "luma_std": round(std_luma, 2)}
+    base = {
+        "luma_mean": round(mean_luma, 2),
+        "luma_std": round(std_luma, 2),
+        "dark_frac": round(dark_frac, 4),
+        "bright_frac": round(bright_frac, 4),
+    }
+    if dark_frac > defaults["max_dark_frac"] or mean_luma < defaults["min_mean_luma"]:
+        return {"lighting_ok": False, "reason": "underexposed_dark", **base}
+    if bright_frac > defaults["max_bright_frac"] or mean_luma > defaults["max_mean_luma"]:
+        return {"lighting_ok": False, "reason": "overexposed_glare", **base}
+    if std_luma < defaults["min_std_luma"]:
+        return {"lighting_ok": False, "reason": "low_contrast_flat", **base}
+    return {"lighting_ok": True, "reason": "ok", **base}
 
 
 def filter_detections(rows, width, height, homography=None, clip_to_box=True, max_box_height_frac=None, min_area=0):
