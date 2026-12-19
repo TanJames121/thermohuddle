@@ -7,6 +7,8 @@
 
 **Edge AI smart brooder** — observes how day-old chicks *distribute themselves* across the floor, fuses spatial behavior with vocalization and environmental telemetry, and gently trims the heat lamp around an age-based schedule instead of trusting a single point-source air thermostat.
 
+> **[Cycle 1: start here with Antigravity or Hermes](docs/hermes/README.md)** — check the Pi and software versions before recording. For this study, camera and microphone observations must not control heat or fans.
+
 > **Live Web App (No Install Required):** **https://tanjames121.github.io/thermohuddle/**
 > Installable as a Progressive Web App (PWA) on desktop, Android, and iOS.
 
