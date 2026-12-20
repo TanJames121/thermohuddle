@@ -4,7 +4,8 @@ window.cloudShouldPoll = (hidden, live, mqttFresh) => !hidden && live && !mqttFr
 window.cloudObservationOf = sample => ({ ts: sample.ts, seq: sample.seq, boot_id: sample.boot_id,
   count: sample.count, chicks: sample.chicks, cam_ok: sample.cam_ok, audio: sample.audio,
   vision: sample.vision, assessment: sample.assessment,
-  ...(sample.sensors ? { sensors: sample.sensors } : {}) });
+  ...(sample.sensors ? { sensors: sample.sensors } : {}),
+  ...(sample.zones ? { zones: sample.zones } : {}) });
 let cloudInFlight = false;
 if (location.protocol === 'https:') {
   document.getElementById('connchip').textContent = 'Connecting to cloud';

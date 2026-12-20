@@ -258,7 +258,7 @@ class PublishingTests(unittest.TestCase):
             response.status = 200
             return response
 
-        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
             path = Path(directory) / "tests-only.json"
             source = sample()
             source["secret"] = "tests-only"
@@ -305,7 +305,7 @@ class PublishingTests(unittest.TestCase):
             requests.append(request)
             raise urllib.error.URLError("tests-only-secret-network-message")
 
-        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
             path = Path(directory) / "tests-only.json"
             worker = bridge.Bridge(path, "thoissoyiupjrrsqmika", "tests-only-key",
                                    opener=sender, clock=lambda: now[0])
@@ -336,11 +336,12 @@ class PublishingTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing or invalid Supabase runtime configuration", result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "POSIX uid/chmod permissions only")
     def test_export_style_private_config_prepared_for_systemd_safely(self):
         self.assertTrue(hasattr(bridge, "prepare_environment"),
                         "private config normalization is missing")
         import stat
-        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
             source = Path(directory) / "tests-only-source.env"
             target = Path(directory) / "tests-only-runtime.env"
             source.write_text("export SUPABASE_PROJECT_REF=thoissoyiupjrrsqmika\n"

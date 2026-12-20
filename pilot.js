@@ -43,25 +43,40 @@ window.pilotViewState = function (sample, now = Date.now()) {
     && [...pilotAudioClasses, 'Unknown'].includes(audio.label) && pilotProbabilitiesValid(audio.probabilities)
     && pilotNumber(audio.inference_ms, 0, 3600000);
   const probability = classifierLive && pilotAudioClasses.includes(audio.label) ? audio.probabilities[audio.label] : null;
+  const mfccAudio = audioFresh && !!audio && ['QUIET', 'CALM_CHIRPING', 'DISTRESS_CHIRPING', 'AMBIENT_NOISE', 'FAN_MASKED'].includes(audio.audio_class);
+  const mfccLabels = {
+    DISTRESS_CHIRPING: 'Distress chirping · 16 kHz MFCC',
+    CALM_CHIRPING: 'Calm chirping · 16 kHz MFCC',
+    AMBIENT_NOISE: 'Ambient noise · suppressed',
+    FAN_MASKED: 'Fan masked · audio paused',
+    QUIET: 'Quiet brooder',
+  };
   const label = classifierLive ? `${audio.label} · classifier label` : classifier ? 'Classifier unavailable / Unknown'
+    : mfccAudio ? mfccLabels[audio.audio_class]
     : micLive ? ({ quiet: 'Quiet input', normal: 'Sound detected', loud: 'Loud input', distress_like: 'High-band activity' }[audio.label] || 'Sound detected') : 'Awaiting microphone';
   const audioDetail = classifierLive
     ? `${label} · ${probability === null ? 'uncertain' : `${Math.round(probability * 100)}% uncalibrated probability`} · not a health or thermal diagnosis`
     : classifier ? `${label} · not a health or thermal diagnosis`
+      : mfccAudio ? `${label} · distress score ${pilotNumber(audio.distress_score, 0, 1) ? Math.round(audio.distress_score * 100) + '%' : '—'}`
       : micLive ? `${label} · heuristic, not a diagnosis` : 'Waiting for live sound samples';
   const assessment = sample && sample.assessment;
   const usableAssessment = cameraLive && detector && positionsValid && count > 0
     && pilotAssessmentValid(assessment) && assessment.samples > 0
     && !['NO_DETECTIONS', 'INSUFFICIENT'].includes(assessment.pattern);
   const candidate = usableAssessment ? assessment.candidate : 'UNKNOWN';
-  // Audio-model distress flag: real classifier evidence AND chicks detected in view,
+  // Audio-model distress flag: real classifier or 16 kHz MFCC distress evidence AND chicks detected in view,
   // so room noise with no birds can never trigger the alarm.
-  const distress = classifierLive && audio.label === 'Unhealthy' && count > 0;
+  const mfccDistress = mfccAudio && audio.audio_class === 'DISTRESS_CHIRPING' && count > 0;
+  const distress = (classifierLive && audio.label === 'Unhealthy' && count > 0) || mfccDistress;
   const distressTitle = distress
-    ? `⚠ UNHEALTHY VOCALIZATION — ${Math.round(audio.probabilities.Unhealthy * 100)}% classifier probability`
+    ? (mfccDistress
+        ? `⚠ CHICK DISTRESS CHIRPING — ${pilotNumber(audio.distress_score, 0, 1) ? Math.round(audio.distress_score * 100) : 0}% 16 kHz MFCC score`
+        : `⚠ UNHEALTHY VOCALIZATION — ${Math.round(audio.probabilities.Unhealthy * 100)}% classifier probability`)
     : '—';
   const distressDetail = distress
-    ? `Audio model flags Unhealthy · uncalibrated. Possible distress or illness — check the brooder directly. Not an automated diagnosis; no equipment is triggered.`
+    ? (mfccDistress
+        ? '16 kHz MFCC + 2–5 kHz vocalization detector flags chick distress chirping while birds are in view. Check brooder floor and heat directly.'
+        : `Audio model flags Unhealthy · uncalibrated. Possible distress or illness — check the brooder directly. Not an automated diagnosis; no equipment is triggered.`)
     : '—';
   const arucoMapped = cameraLive && detector && vision.aruco_mapped === true;
   const arucoMarkers = cameraLive && detector && Array.isArray(vision.aruco_markers)
@@ -93,7 +108,7 @@ window.pilotViewState = function (sample, now = Date.now()) {
       ? `${assessment.pattern} · ${assessment.status} · ${assessment.samples} samples / ${assessment.window_s}s. Model note (unvalidated): ${assessment.reason}`
       : 'UNKNOWN: no fresh, valid chicken-detection assessment. No comfort inference is available.',
     cameraLabel: !cameraLive ? 'Waiting for a valid camera sample' : detector
-      ? 'Chicken detections · YOLOv11m · uncalibrated' : 'Motion regions · not a chick count',
+      ? `Chicken detections · ${vision.model === 'ChickDetector-YOLOv8n' ? 'YOLOv8n' : 'YOLOv11m'} · uncalibrated` : 'Motion regions · not a chick count',
     level: micLive ? audio.level_db.toFixed(1) : null,
     peak: micLive && pilotNumber(audio.peak_hz, 0, 96000) ? Math.round(audio.peak_hz) : null,
     label, audioDetail,
@@ -146,7 +161,7 @@ window.ingestEsp32Sensors = function (raw, now = Date.now()) {
     mq137_volts: pilotNumber(src.mq137_volts, -1, 10) ? src.mq137_volts : null,
     nh3_rel_ppm: pilotNumber(nh3, 0, 10000) ? nh3 : null,
     mq137_do_alert: typeof src.mq137_do_alert === 'boolean' ? src.mq137_do_alert : false,
-    fan_on: typeof src.fan_on === 'boolean' ? src.fan_on : false,
+    fan_on: !src.observation_only && typeof src.fan_on === 'boolean' ? src.fan_on : null,
   };
   if (window.PILOT_SAMPLE && typeof window.PILOT_SAMPLE === 'object') {
     window.PILOT_SAMPLE = { ...window.PILOT_SAMPLE, sensors };
@@ -163,6 +178,15 @@ window.renderPilot = function () {
   pilotLastPaint = now;
   const view = window.pilotViewState(window.PILOT_SAMPLE, now);
   const put = (id, text) => { const e = document.getElementById(id); if (e && e.textContent !== String(text)) e.textContent = text; };
+  const zones = view.fresh && window.PILOT_SAMPLE && window.PILOT_SAMPLE.zones;
+  const zoneRows = zones ? Array.from('ABCD', (z, i) =>
+    `${z}: ${zones.counts && zones.counts[i] !== undefined ? zones.counts[i] : '—'} visible / ${zones.floors && zones.floors[i] !== null && zones.floors[i] !== undefined ? zones.floors[i] : '—'} °C`) : [];
+  if (zones) {
+    zoneRows.push(`${zones.visible ?? '—'}/${zones.flock} visible`, `Lamp request: ${zones.heat}`);
+    if (zones.alerts && zones.alerts.length) zoneRows.push(`Inspect: ${zones.alerts.join(', ')}`);
+    else if (zones.watching && zones.watching.length) zoneRows.push(`Rechecking: ${zones.watching.join(', ')}`);
+  }
+  put('zone-values', zoneRows.join(' · ') || 'Awaiting four-zone sample');
   put('subtitle', 'BEHAVIORAL COMFORT LAB');
   put('sbstate', navigator.onLine ? view.title : 'Offline · last observation');
   document.getElementById('sbstate').style.color = 'var(--ink)';
@@ -284,6 +308,8 @@ window.renderPilot = function () {
 };
 
 window.setPilotMode = function (live) {
+  const zoneLabel = document.getElementById('zone-values');
+  if (zoneLabel && !live) zoneLabel.textContent = 'Live probe readings unavailable in demo';
   document.body.dataset.mode = live ? 'live' : 'demo';
   document.getElementById('sbtemp-label').textContent = live ? 'sample age' : 'demo floor';
   document.getElementById('pilot-mode-name').textContent = live ? 'Camera + mic pilot' : 'Simulation · not live';

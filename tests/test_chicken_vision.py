@@ -25,6 +25,7 @@ class VisionTests(unittest.TestCase):
         self.assertAlmostEqual(result[1][0], -15.625)
         self.assertAlmostEqual(result[1][1], -4.1667, places=4)
 
+    @unittest.skipUnless(importlib.util.find_spec('torch'), 'torch dependency missing')
     def test_real_checkpoint_runs_on_blank_frame_without_inventing_chicks(self):
         import chicken_vision
         self.assertTrue(hasattr(chicken_vision, 'ChickenVision'),
@@ -40,6 +41,7 @@ class VisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             detector.predict(np.zeros((480, 640), dtype=np.uint8))
 
+    @unittest.skipUnless(importlib.util.find_spec('cv2'), 'cv2 dependency missing')
     def test_aruco_homography_maps_corners_and_caches_on_occlusion(self):
         import cv2
         import numpy as np
@@ -81,6 +83,17 @@ class VisionTests(unittest.TestCase):
         occluded = mapper.update(np.full((480, 640, 3), 255, dtype=np.uint8))
         self.assertTrue(occluded['mapped'])
         self.assertEqual(occluded['detected_ids'], [])
+
+    def test_person_sized_boxes_excluded_from_positions_and_filtered_rows(self):
+        from chicken_vision import filter_detections
+        rows = [
+            [100, 100, 150, 150, 0.9, 0],
+            [100, 100, 450, 360, 0.95, 1],  # >30% of 480px height -> rejected
+        ]
+        positions, kept = filter_detections(rows, 640, 480)
+        self.assertEqual(len(positions), 1)
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0][5], 0)
 
 
 if __name__ == '__main__':

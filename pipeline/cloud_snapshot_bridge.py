@@ -83,9 +83,10 @@ def validate_model_sections(source, *, now):
                 or type(sensors.get("mq137_raw")) is not int
                 or not -32768 <= sensors["mq137_raw"] <= 32767
                 or not number(sensors.get("mq137_volts"), -6.2, 6.2)
-                or not number(sensors.get("nh3_rel_ppm"), 0, 10000)
+                or (not number(sensors.get("nh3_rel_ppm"), 0, 10000)
+                    and not (sensors.get("status") != "ok" and sensors.get("nh3_rel_ppm", False) is None))
                 or type(sensors.get("mq137_do_alert")) is not bool
-                or type(sensors.get("fan_on")) is not bool):
+                or (type(sensors.get("fan_on")) is not bool and sensors.get("fan_on", 0) is not None)):
             raise ValueError("invalid sensors metadata")
     if "audio" in source:
         audio = source["audio"]  # Legacy audio is checked before this helper.
@@ -167,6 +168,23 @@ def sanitize(source, *, now):
         if section in source:
             snapshot[section] = {key: source[section][key] for key in fields
                                  if key in source[section]}
+    z = source.get("zones")
+    if isinstance(z, dict):
+        labels = {"incomplete count", "camera unavailable", "check count", "mapping unavailable",
+                  "cold floor", "sensor fault", "inhibit"} | {"gathering " + k for k in "ABCD"}
+        floors, counts = z.get("floors"), z.get("counts")
+        if (isinstance(floors, list) and len(floors) == 4
+                and all(v is None or number(v, -40, 84.999) for v in floors)
+                and type(z.get("flock")) is int and 1 <= z["flock"] <= 1000
+                and (z.get("visible") is None or type(z["visible"]) is int and 0 <= z["visible"] <= 1000)
+                and (counts is None or isinstance(counts, list) and len(counts) == 4
+                     and all(type(v) is int and 0 <= v <= z["flock"] for v in counts)
+                     and sum(counts) == z.get("visible"))
+                and z.get("heat") in ("unconfigured", "sensor fault", "inhibit", "increase", "hold")
+                and all(isinstance(z.get(k), list) and len(z[k]) <= len(labels)
+                        and all(isinstance(v, str) and v in labels for v in z[k])
+                        for k in ("alerts", "watching"))):
+            snapshot["zones"] = {k: z.get(k) for k in ("counts", "floors", "visible", "flock", "heat", "alerts", "watching")}
     return snapshot
 
 
