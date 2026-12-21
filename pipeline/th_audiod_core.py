@@ -99,6 +99,31 @@ def extract_mfcc_16k(
     }
 
 
+def classify_chick_voice(
+    *,
+    level_db: Optional[float],
+    peak_hz: Optional[float],
+    distress_ratio: Optional[float],
+    quiet_floor_db: float = -55.0,
+    voice_ratio_min: float = 0.20,
+) -> bool:
+    """Shared deterministic chick vocalization vs ambient noise gate.
+
+    Matches calibration dashboard exact formula:
+    level_db > quiet_floor_db AND 1200 <= peak_hz <= 5500 AND distress_ratio >= voice_ratio_min.
+    """
+    if level_db is None or peak_hz is None or distress_ratio is None:
+        return False
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in (level_db, peak_hz, distress_ratio)):
+        return False
+    return bool(
+        float(level_db) > float(quiet_floor_db)
+        and 1200.0 <= float(peak_hz) <= 5500.0
+        and float(distress_ratio) >= float(voice_ratio_min)
+    )
+
+
 def analyze_vocalization_window(
     samples,
     sample_rate: int = TARGET_SR,
@@ -108,6 +133,7 @@ def analyze_vocalization_window(
     fan_blank_until: float = 0.0,
     chicks_present: bool = True,
     quiet_floor_db: float = -55.0,
+    voice_ratio_min: float = 0.20,
 ) -> dict:
     """Analyze a 16 kHz audio window with deterministic fan-blanking suppression."""
     if fan_on or (now < fan_blank_until):
@@ -115,6 +141,7 @@ def analyze_vocalization_window(
             "audio_class": "FAN_MASKED",
             "audio_valid": False,
             "fan_blanked": True,
+            "chick_voice": None,
             "distress": False,
             "distress_score": 0.0,
             "audio_vote": 0,
@@ -132,6 +159,7 @@ def analyze_vocalization_window(
             "audio_class": "QUIET",
             "audio_valid": False,
             "fan_blanked": False,
+            "chick_voice": False,
             "distress": False,
             "distress_score": 0.0,
             "audio_vote": 0,
@@ -160,15 +188,26 @@ def analyze_vocalization_window(
     level_factor = max(0.0, min(1.0, (level_db + 55.0) / 30.0))
     distress_score = max(0.0, min(1.0, distress_ratio * (0.4 + 0.6 * level_factor)))
 
+    voice_detected = bool(
+        chicks_present
+        and classify_chick_voice(
+            level_db=level_db,
+            peak_hz=peak_hz,
+            distress_ratio=distress_ratio,
+            quiet_floor_db=quiet_floor_db,
+            voice_ratio_min=voice_ratio_min,
+        )
+    )
+
     if level_db <= quiet_floor_db:
         audio_class = "QUIET"
         audio_vote = 0
         distress = False
-    elif chicks_present and level_db > -45.0 and distress_ratio >= 0.45 and 2000.0 <= peak_hz <= 5500.0:
+    elif voice_detected and level_db > -45.0 and distress_ratio >= max(0.45, float(voice_ratio_min)) and 2000.0 <= peak_hz <= 5500.0:
         audio_class = "DISTRESS_CHIRPING"
         audio_vote = 1
         distress = True
-    elif chicks_present and 1200.0 <= peak_hz <= 5500.0 and distress_ratio >= 0.20:
+    elif voice_detected:
         audio_class = "CALM_CHIRPING"
         audio_vote = 0
         distress = False
@@ -181,6 +220,7 @@ def analyze_vocalization_window(
         "audio_class": audio_class,
         "audio_valid": True,
         "fan_blanked": False,
+        "chick_voice": voice_detected,
         "distress": distress,
         "distress_score": round(distress_score, 4),
         "audio_vote": audio_vote,

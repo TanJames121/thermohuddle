@@ -68,20 +68,19 @@ class SensorDaemonIsolationAndWatchdogTests(unittest.TestCase):
         forbidden = {"torch", "ultralytics", "cv2", "librosa", "numpy", "scipy", "sklearn"}
         self.assertFalse(imported & forbidden, f"AI import in th_sensord: {imported & forbidden}")
 
-    def test_brain_watchdog_reverts_stale_trim_and_p1_overrides(self):
+    def test_brain_trim_ignored_and_p1_overrides(self):
         published = []
         sd = th_sensord.SensorDaemon(lambda t, p: published.append((t, p)), brain_watchdog_s=90.0)
         sd.on_brain_trim(2.0, now=100.0)
         env1 = sd.process_cycle([33.0, 33.1, 33.0, 32.9], day=1, now=120.0)
-        self.assertEqual(env1["trim_c"], 2.0)
-        self.assertEqual(env1["setpoint_c"], 36.0)
+        self.assertEqual(env1["trim_c"], 0.0)
+        self.assertEqual(env1["setpoint_c"], 34.0)
 
-        # After watchdog expiry -> trim reverts to 0.0
         env2 = sd.process_cycle([33.0, 33.1, 33.0, 32.9], day=1, now=200.0)
         self.assertEqual(env2["trim_c"], 0.0)
         self.assertEqual(env2["setpoint_c"], 34.0)
 
-        # P1 outlier >= 38 C forces duty 0.0 even with active +2.0 C trim
+        # P1 outlier >= 38 C forces duty 0.0 regardless of any trim call
         sd.on_brain_trim(2.0, now=205.0)
         env_p1 = sd.process_cycle([33.0, 33.1, 33.0, 38.2], day=1, now=210.0)
         self.assertTrue(env_p1["p1_tripped"])
@@ -102,7 +101,7 @@ class MockedBusIntegrationTests(unittest.TestCase):
             sd = th_sensord.SensorDaemon(publish)
             bd = th_brain_daemon.BrainDaemon(publish)
 
-            # Feed 5 cold-clustered windows -> brain applies +0.5 C trim -> sensord adopts it
+            # Feed 5 cold-clustered windows -> advisory only, zero trim, no setpoint publish
             cold_pts = [[0.0, 0.0], [1.0, 1.0], [-1.0, 0.5], [0.5, -1.0], [-0.5, -0.5], [1.2, -0.2]]
             sr = 16000
             t = np.arange(sr, dtype=float) / sr
@@ -122,8 +121,9 @@ class MockedBusIntegrationTests(unittest.TestCase):
                 sd.on_brain_trim(ev["trim_c"], now=ts)
 
             env_final = sd.process_cycle([31.5, 31.6, 31.4, 31.5], day=1, now=125.0)
-            self.assertEqual(env_final["trim_c"], 0.5)
-            self.assertEqual(env_final["setpoint_c"], 34.5)
+            self.assertEqual(env_final["trim_c"], 0.0)
+            self.assertEqual(env_final["setpoint_c"], 34.0)
+            self.assertFalse(any(t == "thermohuddle/control/setpoint" for t, _ in bus_log))
 
             counts = uplink.outbox.pending_counts()
             self.assertGreaterEqual(counts["telemetry_raw"], 6)

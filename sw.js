@@ -1,10 +1,11 @@
 /* ThermoHuddle service worker — offline model-aware observation-only shell. */
-const CACHE = 'thermohuddle-v29';
+const CACHE = 'thermohuddle-v33';
 const ASSETS = [
   './index.html',
   './brooder.css',
   './pilot.js',
   './cloud-feed.js',
+  './operator.js',
   './p5.min.js',
   './brooder-scene.js',
   './vendor/three/three.module.min.js',
@@ -36,6 +37,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;           // let anything remote pass through
+  if (url.pathname.startsWith('/api/')) return;         // never cache local operator API
 
   // LIVE tracking data: always prefer the network, fall back to last known
   if (url.pathname.endsWith('supabase.js')) {

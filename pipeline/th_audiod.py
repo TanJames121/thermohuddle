@@ -47,12 +47,14 @@ class AudioDaemon:
         *,
         fan_blank_s: float = 600.0,
         quiet_floor_db: float = -55.0,
+        voice_ratio_min: float = 0.20,
         model_dir=None,
         cnn_threshold=None,
         vote_k=None,
         vote_n=None,
         exporter=None,
         config_sha256=None,
+        state_dir=None,
         media_dir=None,
         audio_media: bool = False,
         audio_sample_every: float = 300.0,
@@ -61,10 +63,12 @@ class AudioDaemon:
         self.cnn = None
         self.exporter = exporter
         self.config_sha256 = config_sha256
+        self.state_dir = Path(state_dir).expanduser() if state_dir is not None else None
         self.media_dir = Path(media_dir).expanduser() if media_dir is not None else None
         self.audio_media = bool(audio_media and self.media_dir is not None)
         self.audio_sample_every = float(audio_sample_every)
         self._last_media_ts = None
+        self._last_ack_ts = None
         self.env = None
         if model_dir:
             try:
@@ -79,6 +83,7 @@ class AudioDaemon:
         self.publish = publish_fn
         self.fan_blank_s = float(fan_blank_s)
         self.quiet_floor_db = float(quiet_floor_db)
+        self.voice_ratio_min = float(voice_ratio_min)
         self.fan_on = False
         self.fan_blank_until = 0.0
         self.chicks_present = False
@@ -151,9 +156,10 @@ class AudioDaemon:
                 fan_blank_until=self.fan_blank_until,
                 chicks_present=self.chicks_present,
                 quiet_floor_db=self.quiet_floor_db,
+                voice_ratio_min=self.voice_ratio_min,
             )
         else:
-            res = dict(audio_valid=False, audio_class=None, distress=None, fan_blanked=masked,
+            res = dict(audio_valid=False, audio_class=None, chick_voice=None, distress=None, fan_blanked=masked,
                        distress_score=None, audio_vote=None)
         windows = []
         if self.cnn is not None:
@@ -174,12 +180,44 @@ class AudioDaemon:
                     windows.clear()
                     self.cnn.vote.reset()
         last = windows[-1] if windows else {}
+        voice_ok = bool(res.get('chick_voice'))
+        # CNN primary distress decision uses calibrated CNN vote + chick_voice gate (not MFCC distress)
+        if last.get('vote') is not None and res.get('audio_valid') and not masked:
+            cnn_distress = bool(last['vote'] and voice_ok)
+            res['distress'] = cnn_distress
+            res['audio_vote'] = 1 if cnn_distress else 0
+            if cnn_distress:
+                res['audio_class'] = 'DISTRESS_CHIRPING'
+                res['distress_score'] = round(float(last['probability']), 4)
+            elif voice_ok and res.get('audio_class') == 'DISTRESS_CHIRPING':
+                res['audio_class'] = 'CALM_CHIRPING'
         corroborated = None if last.get('vote') is None else bool(
-            last['vote'] and self.chicks_present and res['audio_valid'] and res['distress'])
+            last['vote'] and self.chicks_present and res['audio_valid'] and voice_ok)
         payload = dict(res, ts=round(float(now), 3), cnn_available=last.get('probability') is not None,
                        cnn_probability=last.get('probability'), cnn_vote=last.get('vote'),
                        cnn_corroborated=corroborated, cnn_windows=windows,
                        config_sha256=self.config_sha256)
+        if self.state_dir is not None and (self._last_ack_ts is None or now - self._last_ack_ts >= 5.0):
+            import calibration_config
+            try:
+                calibration_config.write_worker_ack(
+                    self.state_dir,
+                    'audio',
+                    config_sha256=self.config_sha256,
+                    model_sha256=self.cnn.digest if self.cnn is not None else '',
+                    effective={
+                        'threshold': self.cnn.vote.threshold if self.cnn is not None else None,
+                        'vote_k': self.cnn.vote.k if self.cnn is not None else None,
+                        'vote_n': self.cnn.vote.n if self.cnn is not None else None,
+                        'fan_blank_s': self.fan_blank_s,
+                        'quiet_floor_db': self.quiet_floor_db,
+                        'voice_ratio_min': self.voice_ratio_min,
+                    },
+                    ts=now,
+                )
+                self._last_ack_ts = now
+            except OSError:
+                logging.exception('audio runtime ack write failed')
         media_rel = None
         if self.exporter and self.audio_media and valid:
             any_high = any((w.get('probability') or 0.0) >= 0.50 for w in windows)
@@ -193,8 +231,19 @@ class AudioDaemon:
                 except Exception:
                     logging.exception('audio media save failed')
         if self.exporter:
+            active_day = None
+            if self.state_dir is not None:
+                import cohort as cohort_mod
+                cinfo = cohort_mod.evaluate_cohort(self.state_dir)
+                if cinfo['eligible_for_target'] and cinfo['day'] is not None:
+                    active_day = int(cinfo['day'])
             self.exporter.write(
-                now, payload, (time.monotonic() - started) * 1000, self.env if fresh else None, media=media_rel
+                now,
+                payload,
+                (time.monotonic() - started) * 1000,
+                self.env if fresh else None,
+                media=media_rel,
+                experiment_day=active_day,
             )
         self.publish("thermohuddle/telemetry/audio", payload)
         return payload
@@ -234,6 +283,7 @@ def main() -> int:
     config_sha256 = None
     fan_blank_s = 600.0
     quiet_floor_db = -55.0
+    voice_ratio_min = 0.20
     cnn_threshold = None
     vote_k = None
     vote_n = None
@@ -251,6 +301,8 @@ def main() -> int:
         cnn_threshold = float(ears_cfg['threshold'])
         vote_k = int(ears_cfg['vote_k'])
         vote_n = int(ears_cfg['vote_n'])
+        behavior_cfg = calibration_config.get_behavior_settings(approved_cfg)
+        voice_ratio_min = float(behavior_cfg['voice_ratio_min'])
 
     client = mqtt.Client()
 
@@ -264,11 +316,13 @@ def main() -> int:
         publish,
         fan_blank_s=fan_blank_s,
         quiet_floor_db=quiet_floor_db,
+        voice_ratio_min=voice_ratio_min,
         model_dir=args.model_dir,
         cnn_threshold=cnn_threshold,
         vote_k=vote_k,
         vote_n=vote_n,
         config_sha256=config_sha256,
+        state_dir=args.approved_config,
         media_dir=args.calibration_dir,
         audio_media=args.audio_media,
         audio_sample_every=args.audio_sample_every,
@@ -296,6 +350,7 @@ def main() -> int:
             vote=active_vote,
             fan_blank_s=fan_blank_s,
             quiet_floor_db=quiet_floor_db,
+            voice_ratio_min=voice_ratio_min,
         ),
         config_sha256=config_sha256,
     )

@@ -363,7 +363,7 @@
     color: var(--ink);
   }
 </style>
-<link rel="stylesheet" href="brooder.css?v=24">
+<link rel="stylesheet" href="brooder.css?v=25">
 </head>
 <body data-mode="live">
 <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -393,6 +393,7 @@
       <div class="t2" id="subtitle">BEHAVIORAL COMFORT LAB</div>
     </div>
     <div class="top-context"><span class="status-dot"></span> EDGE OBSERVATION / RPi 5</div>
+    <button id="btn-operator" class="top-pill-btn" type="button" title="Operator name, flock age, and calibration JSON"><span id="op-age-pill">Operator · Age · JSON</span></button>
     <button id="btnscen-quick" class="top-pill-btn" type="button" title="Explore simulated comfort and fault scenarios"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span id="quick-scen-label">Demo Scenarios</span></button>
     <button id="connchip" type="button" title="Connect or disconnect MQTT">Connect MQTT</button>
   </div>
@@ -599,10 +600,87 @@
       </div>
     </div>
   </div>
+  <div id="opmodal" class="op-modal" role="dialog" aria-modal="true" aria-labelledby="opmodal-title">
+    <div class="op-dialog">
+      <div class="op-head">
+        <div>
+          <h3 id="opmodal-title">Operator Tools</h3>
+          <span id="op-mode-badge" class="op-badge">Checking local Pi server...</span>
+        </div>
+        <button id="op-close-btn" class="op-btn op-btn-ghost" type="button" aria-label="Close operator tools panel">Close</button>
+      </div>
+      <div class="op-nav" role="group" aria-label="Operator tool sections">
+        <button id="op-nav-name" class="op-nav-btn" type="button" data-op-view="name" aria-controls="op-panel-name" aria-pressed="true">Name</button>
+        <button id="op-nav-age" class="op-nav-btn" type="button" data-op-view="age" aria-controls="op-panel-age" aria-pressed="false">Flock Age</button>
+        <button id="op-nav-json" class="op-nav-btn" type="button" data-op-view="json" aria-controls="op-panel-json" aria-pressed="false">Import JSON</button>
+      </div>
+      <div class="op-body">
+        <section id="op-panel-name" class="op-section op-panel" aria-labelledby="op-name-heading">
+          <h4 id="op-name-heading">Operator Name (Session Only)</h4>
+          <p class="op-note">Saved only for this browser session so you do not have to retype it when starting Day 1 or importing calibration JSON.</p>
+          <div class="op-field">
+            <label for="op-operator-name">Operator Name (for Pi audit history)</label>
+            <input id="op-operator-name" type="text" maxlength="60" placeholder="e.g. James" autocomplete="off">
+          </div>
+          <div class="op-actions">
+            <button id="op-name-save-btn" class="op-btn op-btn-primary" type="button">Save Name for Session</button>
+            <button id="op-name-clear-btn" class="op-btn op-btn-ghost" type="button">Clear</button>
+          </div>
+          <p id="op-name-msg" class="op-msg" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="op-panel-age" class="op-section op-panel" aria-labelledby="op-age-heading" hidden>
+          <h4 id="op-age-heading">Flock Age Tracking (Day 1–14)</h4>
+          <div id="op-age-summary" class="op-card"></div>
+          <div class="op-field">
+            <label for="op-age-note">Cohort note (optional)</label>
+            <input id="op-age-note" type="text" maxlength="200" placeholder="e.g. Cycle 1 · 12 commercial broiler chicks">
+          </div>
+          <div class="op-actions">
+            <button id="op-age-start-btn" class="op-btn op-btn-primary" type="button" disabled>Start Day 1</button>
+            <button id="op-age-reset-btn" class="op-btn op-btn-danger" type="button" disabled>Reset Cohort to Day 1</button>
+          </div>
+          <p id="op-age-msg" class="op-msg" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="op-panel-json" class="op-section op-panel" aria-labelledby="op-cal-heading" hidden>
+          <h4 id="op-cal-heading">Calibration Config Import (Strict <code>thermohuddle.config.v3</code>)</h4>
+          <div id="op-active-summary" class="op-card"></div>
+          <div id="op-archive-summary" class="op-card op-archive-card"></div>
+          <div id="op-inbox-box" class="op-card op-inbox-card" hidden>
+            <div id="op-inbox-summary"></div>
+            <div class="op-actions">
+              <button id="op-inbox-preview-btn" class="op-btn op-btn-primary" type="button" disabled>Review from Drive</button>
+            </div>
+          </div>
+          <div class="op-manual-group">
+            <h5 class="op-subhead">Import JSON manually (USB / WinSCP fallback)</h5>
+            <div class="op-field">
+              <label for="op-file-input">Load exported <code>.json</code> file</label>
+              <input id="op-file-input" type="file" accept=".json,application/json">
+            </div>
+            <div class="op-field">
+              <label for="op-json-input">Or paste exact exported calibration JSON</label>
+              <textarea id="op-json-input" rows="7" spellcheck="false" placeholder='Paste the exact thermohuddle.config.v3 JSON exported from the Calibration Website...'></textarea>
+            </div>
+          </div>
+          <div id="op-preview-box"></div>
+          <label class="op-check"><input id="op-apply-confirm" type="checkbox"> I verified these values and want to apply them to the Pi vision &amp; audio workers (heaters/fans remain sensor-only).</label>
+          <div class="op-actions">
+            <button id="op-validate-btn" class="op-btn" type="button">Validate &amp; Preview</button>
+            <button id="op-apply-btn" class="op-btn op-btn-primary" type="button" disabled>Apply &amp; Verify on Pi</button>
+            <button id="op-rollback-btn" class="op-btn op-btn-danger" type="button" disabled>Rollback Previous Config</button>
+          </div>
+          <p id="op-import-msg" class="op-msg" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="pilot.js?v=28"></script>
 <script src="cloud-feed.js?v=28"></script>
+<script src="operator.js?v=33"></script>
 <script>
 p5.disableFriendlyErrors = true;
 

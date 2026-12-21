@@ -275,19 +275,26 @@ class ChickenVision:
         all_points, all_kept = filter_detections(
             rows, width, height, homography=h, min_area=self.min_area,
             max_box_height_frac=max_box_height_for_day(self.day)*roi.shape[0]/height)
+        is_mapped = bool(aruco_info['mapped'])
         if self.score_floor is not None:
             scored_boxes = all_kept
+            scored_points_cm = (
+                [[round(p[0], 3), round(p[1] * 0.8, 3)] for p in all_points]
+                if is_mapped else None
+            )
             kept_rows = apply_counting_threshold(all_kept, self.confidence)
             points = [p for p, r in zip(all_points, all_kept) if r[4] >= self.confidence]
         else:
             scored_boxes = None
+            scored_points_cm = None
             kept_rows = all_kept
             points = all_points
         track_ids, smoothed = self.tracker.step(kept_rows)
         tally = Counter(int(r[5]) for r in kept_rows)
         healthy, lame = tally.get(0, 0), tally.get(1, 0)
         return {'count': len(points), 'chicks': points, 'boxes': kept_rows,
-                'scored_boxes': scored_boxes, 'score_floor': self.score_floor,
+                'scored_boxes': scored_boxes, 'scored_points_cm': scored_points_cm,
+                'score_floor': self.score_floor,
                 'candidate_scores': scores, 'aruco_pixels': aruco_info['corners_px'],
                 'aruco_detected_pixels': aruco_info['detected_pixels'],
                 'vision': {'model': 'single-class-chick' if self.single_class else 'ChickDetector-YOLOv8n',

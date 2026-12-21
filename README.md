@@ -5,9 +5,9 @@
 [![Vision & Audio](https://img.shields.io/badge/Models-YOLOv8n_%2B_Audio_Classifier-38bdf8?style=for-the-badge)](pipeline/ai_observer.py)
 [![Course](https://img.shields.io/badge/CpE_404-Capstone_Design_1-a78bfa?style=for-the-badge)](docs/ThermoHuddle_Research_Plan.md)
 
-**Edge AI smart brooder** — observes how day-old chicks *distribute themselves* across the floor, fuses spatial behavior with vocalization and environmental telemetry, and gently trims the heat lamp around an age-based schedule instead of trusting a single point-source air thermostat.
+**Edge AI smart brooder** — observes how day-old chicks *distribute themselves* across the floor and fuses spatial behavior with vocalization and environmental telemetry for advisory monitoring only (camera and microphone have zero actuator authority and never trim or toggle heaters or fans; software remains observation-only around a deterministic sensor-driven schedule).
 
-> **[Cycle 1: start here with Antigravity or Hermes](docs/hermes/README.md)** — check the Pi and software versions before recording. For this study, camera and microphone observations must not control heat or fans.
+> **[Cycle 1: start here with Antigravity or Hermes](docs/hermes/README.md)** · **[Beginner Whole-System Guide (PDF v2)](docs/hermes/ThermoHuddle-Beginner-Whole-System-Guide-v2.pdf)** — offline-tested `v3` calibration, research archive, timelapses, and Return Inbox candidate (check Pi revision before use; camera and microphone observations must not control heat or fans).
 
 > **Live Web App (No Install Required):** **https://tanjames121.github.io/thermohuddle/**
 > Installable as a Progressive Web App (PWA) on desktop, Android, and iOS.

@@ -11,10 +11,12 @@
 
 - **Method:** Adaptive Multimodal Self-Calibration with Human-in-the-Loop Validation.
 - **Study design:** **4 cycles × 12 chicks = 48 chicks total.**
-- **Cycle 1 (Calibration):** Eyes (YOLO11n v3 pinned ONNX) and Ears (ONNX distress CNN primary, MFCC secondary) log schema-v2 JSONL records plus sample JPEG frames and WAV clips. James reviews the bundle in the calibration dashboard on PC and approves **one** versioned `thermohuddle.config.v2` file.
+- **Thermal authority boundary:** Camera and microphone have **zero physical actuator authority** (including zero behavioral temperature trim). Proposed heating is governed strictly by deterministic thermal sensors (all 4 DS18B20 floor probes + valid DHT22), valid Flock Age, and safety interlocks; software remains observation-only with no physical relay switching.
+- **Cycle 1 (Calibration):** Eyes (YOLO11n v3 pinned ONNX) and Ears (ONNX distress CNN primary, MFCC secondary) log **schema-v2 JSONL capture records** plus sample JPEG frames and WAV clips. James reviews the bundle in the calibration website on PC across **5 blind human checks** (6 evaluated dimensions: visible chick count, independent clumping & dispersion labels, chick/not-chick boxes, chick vocalization, and distress calls) and approves **one** versioned **`thermohuddle.config.v3`** deployment file.
 - **Cycles 2–4 (Frozen Validation):** `pipeline/calibration_config.py` locks the active config and refuses `activate` or `rollback` while `cycle >= 2`.
-- **No retraining on the Pi.** Only these runtime parameters change between Cycle 1 and Cycles 2–4:
+- **No retraining on the Pi.** Pinned ONNX weights stay fixed; only these runtime decision thresholds change between Cycle 1 and Cycles 2–4:
   - **Eyes:** counting threshold, IoU, lighting/image-quality gates.
+  - **Behavior (`behavior`):** `clumping_r_max`, `dispersion_r_min`, `voice_ratio_min`.
   - **Ears:** distress threshold, `k`-of-`n` vote window, fan blanking duration, quiet floor.
 
 ---
@@ -210,26 +212,42 @@ $PY pipeline/calibration_config.py --state-dir "$REAL" start-cycle 1 --by james
 ```
 
 2. Run `th_visiond.py` and `th_audiod.py` as in §6, with these changes:
-   - Use `--approved-config "$REAL" --calibration-dir ~/th-cal/cycle1 --cycle 1 --experiment-day <day>`
+   - Use `--approved-config "$REAL" --calibration-dir ~/th-cal/cycle1 --cycle 1` (do **not** hardcode `--experiment-day 1`; let cohort Day tracking and the 40-day archive pipeline label each day from `started_utc` in PHT).
    - **Remove** `--offline` on `th_audiod.py`
    - Set `--audio-sample-every 300`
    - **Remove** `--seconds` and `--blocks` so both run continuously
+   - For automated Google Drive backup, 40-day inventory CSVs, daily/cycle/defense timelapses, and the Drive Return Inbox, follow [`docs/hermes/ARCHIVE-RUNBOOK.md`](ARCHIVE-RUNBOOK.md) (note: the `th-archive` timer does **not** capture camera or mic data automatically, and `archive_config.json` starts with all cycles disabled).
 
-3. Check `df -h ~` daily.
-4. At the end of Cycle 1, bundle the capture for James to copy to PC (USB/WinSCP):
+3. Check `df -h ~` daily (or inspect the **Storage & Backup** card in the Pi operator UI).
+4. At the end of Cycle 1, build **one** review bundle manifest for James to copy to PC and **keep the original local `~/th-cal/cycle1-bundle/batch.json` on the Pi** for provenance verification:
+   - **If using the Google Drive archive pipeline:** run `$PY tools/research_archive.py --archive-dir ~/th-archive bundle-c1` and `tick` (uploads `03_Calibration/01_Review_Bundle/Cycle_01/TH_C01_Review_Bundle.zip`).
+   - **If using manual USB / WinSCP transfer only (without `bundle-c1`):** run:
 
 ```bash
 $PY tools/calibration_bundle.py ~/th-cal/cycle1 ~/th-cal/cycle1-bundle
 ```
 
-5. After James reviews the bundle in the dashboard and copies `approved.json` back to the Pi (**only when James confirms**):
+5. Review and deploy the approved `thermohuddle.config.v3` via the Pi-local operator UI (**only when James explicitly authorizes**):
+   - On PC in the calibration website: click **Study → Open Pi bundle** (not *Import legacy JSON*), complete the 5 blind checks, click **Approve**, then **Export config** or **Copy v3 JSON** (plus optional **Copy SHA-256**).
+   - **Preferred return path (Google Drive):** Upload only the exported `.json` file to `03_Calibration/02_Return_Inbox/`. Once staged on the Pi, open `http://127.0.0.1:8422` → **Import JSON** → click **Review from Drive** to load and verify it against local `batch.json`.
+   - **Manual fallback (USB / WinSCP):** Copy the `.json` file to the Pi, open `http://127.0.0.1:8422` → **Import JSON → Import JSON manually**, upload or paste the JSON, and click **Validate & Preview**.
+   - On the Pi, start the loopback-only operator server (default `start_app.sh` without `--operator` is static read-only):
+     ```bash
+     cd ~/thermohuddle && bash start_app.sh --operator
+     ```
+   - Open `http://127.0.0.1:8422` locally on the Pi. The operator drawer keeps **Name**, **Flock Age**, and **Import JSON** (with **Storage & Backup** + **Review from Drive** + manual fallback) in separate panels.
+   - Enter and save your reviewer name in **Name** (session-only).
+   - Confirm active parent SHA, Pi-local `batch.json` verification (`batch_verified: true`), pinned model identities, and parameter diffs.
+   - Only after James explicitly confirms: click **Apply & Verify on Pi** and wait for both `th-visiond` and `th-audiod` to report verified effective settings (`th-brain` hot-reloads on its next processing window without restart). Automatic rollback is attempted if apply-time verification fails; a later expired worker heartbeat (`20 s` TTL) is a health warning rather than continuous background auto-rollback.
+   - Before freezing Cycle 2, **Rollback Previous Config** remains available in the **Import JSON** panel.
+
+6. Freeze Cycle 2 **only after separate explicit authorization from James**:
 
 ```bash
-$PY pipeline/calibration_config.py --state-dir "$REAL" activate ~/approved.json --by james
 $PY pipeline/calibration_config.py --state-dir "$REAL" start-cycle 2 --by james
 ```
 
-`start-cycle 2` freezes the approved config for Cycles 2–4. Never run `activate` or `start-cycle 2` without James.
+`start-cycle 2` freezes the approved `thermohuddle.config.v3` config for Cycles 2–4. Never run **Apply & Verify on Pi**, `activate`, or `start-cycle 2` without James.
 
 ---
 

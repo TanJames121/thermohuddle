@@ -1,0 +1,55 @@
+{
+  "schema": "thermohuddle.archive.config.v1",
+  "study_id": "ThermoHuddle_Thesis_2027",
+  "remote_root": "",
+  "rclone_bin": "rclone",
+  "rclone_config": null,
+  "tz_offset_hours": 8,
+  "days_per_cycle": 10,
+  "retention_hours": 72.0,
+  "cleanup_enabled": false,
+  "second_backup_root": null,
+  "min_free_gb": 4.0,
+  "media_grace_s": 5.0,
+  "state_dir": "~/thermohuddle-config",
+  "bundle_out_dir": "~/th-cal/cycle1-bundle",
+  "timelapse": {
+    "enabled": true,
+    "fps": 30,
+    "width": 960,
+    "height": 540,
+    "threads": 2,
+    "condensed_stride": 5,
+    "ffmpeg_bin": null
+  },
+  "practice": {
+    "enabled": false,
+    "src_dir": "~/th-practice"
+  },
+  "cycles": {
+    "1": {
+      "enabled": false,
+      "src_dir": "~/th-cal/cycle1",
+      "started_utc": null,
+      "days": 10
+    },
+    "2": {
+      "enabled": false,
+      "src_dir": "~/th-cal/cycle2",
+      "started_utc": null,
+      "days": 10
+    },
+    "3": {
+      "enabled": false,
+      "src_dir": "~/th-cal/cycle3",
+      "started_utc": null,
+      "days": 10
+    },
+    "4": {
+      "enabled": false,
+      "src_dir": "~/th-cal/cycle4",
+      "started_utc": null,
+      "days": 10
+    }
+  }
+}

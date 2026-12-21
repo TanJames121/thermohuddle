@@ -78,7 +78,7 @@ class SupervisoryBrain:
         self,
         *,
         now: float,
-        baseline_c: float,
+        baseline_c: Optional[float],
         candidate_state: str,
         supports: Dict[str, float],
         direction_votes: Dict[str, int],
@@ -91,7 +91,7 @@ class SupervisoryBrain:
         ambient_temp_c: Optional[float] = None,
         comfort_score: Optional[float] = None,
         audio_class: str = "QUIET",
-        brooding_day: int = 1,
+        brooding_day: Optional[int] = 1,
     ) -> dict:
         """Evaluate one 30-second window and return an auditable control_event."""
         cfg = self.cfg
@@ -112,14 +112,13 @@ class SupervisoryBrain:
         if candidate_state == "DRAFT":
             alerts.append("DRAFT_SUSPECTED")
 
-        # Tropical location check: brooder cannot cool below ambient room air at 0% lamp duty
-        if (ambient_temp_c is not None and candidate_state == "HOT"
-                and ambient_temp_c >= (baseline_c + self.trim_c - 0.5)):
+        # Sensor-only tropical ambient check (independent of camera/audio)
+        if baseline_c is not None and ambient_temp_c is not None and ambient_temp_c >= (baseline_c - 0.5):
             fan_request = True
             self.note_fan_active(now)
             alerts.append("AMBIENT_COOLING_LIMITED")
 
-        # P2 ammonia hazard response (separate from crowding; crowding does NOT trigger fan)
+        # P2 ammonia hazard response (sensor-only; never gated or suppressed by vision/audio)
         if nh3_ppm is None:
             alerts.append("NH3_UNAVAILABLE")
         elif nh3_ppm >= cfg.nh3_warn_ppm:
@@ -127,31 +126,21 @@ class SupervisoryBrain:
             self.note_fan_active(now)
             alerts.append("NH3_ELEVATED")
 
-        # Cross-modal confidence gate
+        # Zero any stale trim: camera and audio have strictly zero authority over heater setpoints
+        self.trim_c = 0.0
+        self.trim_at_cam_loss = 0.0
+
+        # Cross-modal confidence gate (advisory only)
         gate = compute_cross_modal_confidence(supports, valid_modalities)
         vision_valid = "vision" in valid_modalities
         if not vision_valid:
             if self.cam_lost_ts is None:
                 self.cam_lost_ts = now
-                self.trim_at_cam_loss = self.trim_c
-            dt = max(0.0, now - self.cam_lost_ts)
-            if dt >= cfg.camera_decay_s:
-                self.trim_c = 0.0
-            else:
-                self.trim_c = self.trim_at_cam_loss * (1.0 - dt / cfg.camera_decay_s)
             uncertain = True
-            rule = "CAMERA_LOST_DECAY"
         else:
             self.cam_lost_ts = None
 
-        step_c = TRIM_STEP.get(candidate_state, 0.0)
-        desired_dir = 1 if step_c > 0 else (-1 if step_c < 0 else 0)
-        agreeing_modalities = sum(
-            1 for m in gate["active_modalities"]
-            if desired_dir != 0 and direction_votes.get(m, 0) == desired_dir
-        )
-
-        # Record window vote if vision is valid and state is known
+        # Record advisory window vote if vision is valid and state is known
         confirmed_state = None
         if vision_valid and candidate_state in VALID_CANDIDATES:
             self.history.append(candidate_state)
@@ -160,42 +149,14 @@ class SupervisoryBrain:
                 if count >= cfg.agree_required:
                     confirmed_state = winner
 
-        # Apply bounded trim only if all safety gates pass
-        if (vision_valid and confirmed_state == candidate_state and desired_dir != 0
-                and not p0_tripped and not p1_tripped):
-            if feeding_bias_detected and confirmed_state == "COLD":
-                uncertain = True
-                rule = "FEEDING_DRINKING_BIAS_SUPPRESSED"
-            else:
-                fan_blanked = (now < self.fan_blank_until) and (confirmed_state in ("COLD", "DRAFT"))
-                if fan_blanked:
-                    uncertain = True
-                    rule = "FAN_BLANKED"
-                elif gate["confidence"] < cfg.min_confidence or agreeing_modalities < 2:
-                    uncertain = True
-                    rule = "GATE_UNCERTAIN"
-                else:
-                    if self.last_trim_ts is None or (now - self.last_trim_ts) >= cfg.dwell_s:
-                        self.rate_window = [(t, d) for (t, d) in self.rate_window if t > now - 3600.0]
-                        proposed = max(-cfg.trim_limit_c, min(cfg.trim_limit_c, self.trim_c + TRIM_STEP[candidate_state]))
-                        delta = proposed - self.trim_c
-                        trailing = sum(abs(d) for _, d in self.rate_window)
-                        if abs(delta) > 1e-9 and (trailing + abs(delta)) <= cfg.rate_limit_c_per_h + 1e-9:
-                            self.trim_c = proposed
-                            self.last_trim_ts = now
-                            self.rate_window.append((now, delta))
-                            rule = "P3_BOUNDED_TRIM"
-                        elif abs(delta) > 1e-9:
-                            rule = "RATE_LIMITED"
-                    else:
-                        rule = "DWELL_ACTIVE"
+        if vision_valid and gate["confidence"] < cfg.min_confidence:
+            uncertain = True
 
-        if candidate_state == "DRAFT" or p0_tripped or p1_tripped:
-            self.trim_c = self.trim_at_cam_loss = 0.0
         if p0_tripped or p1_tripped or not vision_valid:
             self.history.clear()
-        # P0-P4 priority arbitration
-        heater_allowed = True
+
+        # P0-P4 sensor-only priority arbitration (observation-only hazard indication)
+        heater_allowed = baseline_c is not None and brooding_day is not None
         if p0_tripped:
             rule = "P0_KSD301_INTERLOCK"
             heater_allowed = False
@@ -208,17 +169,12 @@ class SupervisoryBrain:
         elif fan_request:
             rule = "P2_AMMONIA_VENT"
 
-        if max_cell_frac > cfg.crowding_cell_frac and fan_request:
-            alerts.append("FAN_INHIBITED_CROWDING")
-            fan_request = False
-            if not (p0_tripped or p1_tripped):
-                rule = "FAN_INHIBITED_CROWDING"
         return {
             "ts": now,
             "baseline_c": baseline_c,
             "nh3_ppm": nh3_ppm,
-            "trim_c": round(self.trim_c, 4),
-            "target_setpoint_c": round(baseline_c + self.trim_c, 4),
+            "trim_c": 0.0,
+            "target_setpoint_c": round(baseline_c, 4) if baseline_c is not None else None,
             "confirmed_state": confirmed_state,
             "confidence": round(gate["confidence"], 4),
             "weights": gate["weights"],
@@ -227,7 +183,7 @@ class SupervisoryBrain:
             "feeding_bias_detected": bool(feeding_bias_detected),
             "comfort_score": comfort_score,
             "audio_class": audio_class,
-            "brooding_day": int(brooding_day),
+            "brooding_day": int(brooding_day) if brooding_day is not None else None,
             "fan_request": fan_request,
             "heater_allowed": heater_allowed,
             "rule": rule,

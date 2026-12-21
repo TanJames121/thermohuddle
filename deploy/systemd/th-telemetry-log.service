@@ -1,0 +1,15 @@
+[Unit]
+Description=ThermoHuddle Read-Only MQTT Sensor Telemetry Logger (Archive)
+After=network.target mosquitto.service
+
+[Service]
+Type=simple
+Nice=10
+WorkingDirectory=%h/thermohuddle
+# Edit --capture-dir and --cycle explicitly when authorized for each cycle (1..4).
+ExecStart=%h/thermohuddle-ai-env/bin/python3 %h/thermohuddle/pipeline/archive_telemetry.py --capture-dir %h/th-cal/cycle1 --cycle 1 --mqtt-host 127.0.0.1 --mqtt-port 1883 --max-mb 64 --backups 50
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -9,7 +9,7 @@ from pathlib import Path
 TOPIC = 'thermohuddle/telemetry/vision'
 
 
-def observation(result, ts, latency_ms, *, config_sha256=None):
+def observation(result, ts, latency_ms, *, config_sha256=None, clumping_r_max=0.75, dispersion_r_min=1.15):
     meta = result['vision']
     points = result.get('chicks')
     valid = (meta.get('aruco_mapped') is True and meta.get('available', True) is True
@@ -18,6 +18,15 @@ def observation(result, ts, latency_ms, *, config_sha256=None):
                      all(type(x) in (int, float) and -50 <= x <= 50 for x in p)
                      for p in points))
     count = len(points) if valid else None
+    spatial = None
+    if valid:
+        import spatial_metrics
+        pts_cm = spatial_metrics.from_normalized_square(points)
+        spatial = spatial_metrics.classify_spatial_state(
+            pts_cm,
+            clumping_r_max=clumping_r_max,
+            dispersion_r_min=dispersion_r_min,
+        )
     return {'ts': ts, 'available': valid, 'chicks': points if valid else None,
             'count': count, 'raw_count': meta.get('raw_count', result.get('raw_count', count)),
             'latency_ms': latency_ms, 'aruco_mapped': meta.get('aruco_mapped', False),
@@ -25,6 +34,7 @@ def observation(result, ts, latency_ms, *, config_sha256=None):
             'smoothed_count': meta.get('smoothed_count') if valid else None,
             'track_ids': meta.get('track_ids') if valid else None,
             'possible_pileup': meta.get('possible_pileup') if valid else None,
+            'spatial': spatial,
             'config_sha256': config_sha256}
 
 
@@ -91,6 +101,7 @@ def main():
 
     approved_cfg = None
     config_sha256 = None
+    behavior_cfg = {'clumping_r_max': 0.75, 'dispersion_r_min': 1.15, 'voice_ratio_min': 0.20}
     if args.approved_config is not None:
         import calibration_config
         try:
@@ -99,9 +110,11 @@ def main():
             parser.error(f'invalid --approved-config: {exc}')
         if args.cycle is not None and lock['cycle'] is not None and args.cycle != lock['cycle']:
             parser.error(f'--cycle {args.cycle} does not match active lock cycle {lock["cycle"]}')
+        behavior_cfg = calibration_config.get_behavior_settings(approved_cfg)
 
     from chicken_vision import ChickenVision
     from picamera2 import Picamera2
+    import cohort as cohort_mod
     cfg = json.loads(args.config.read_text())
     det_opts = dict(cfg.get('detector', {}))
     if approved_cfg is not None:
@@ -129,7 +142,9 @@ def main():
         dict(backend=detector.backend, image_size=detector.image_size, confidence=detector.confidence,
              iou=detector.iou, min_area=detector.min_area, day=detector.day,
              agnostic_nms=detector.agnostic_nms, augment=False,
-             marker_targets_cm=detector.aruco_mapper.targets, lens=detector.lens is not None),
+             marker_targets_cm=detector.aruco_mapper.targets, lens=detector.lens is not None,
+             clumping_r_max=behavior_cfg['clumping_r_max'],
+             dispersion_r_min=behavior_cfg['dispersion_r_min']),
         config_sha256=config_sha256)
     controls = {'AeEnable': False, 'AwbEnable': False,
                 'ExposureTime': int(cfg['exposure_us']), 'AnalogueGain': float(cfg['gain'])}
@@ -138,6 +153,7 @@ def main():
     run = EmptyRun()
     client = None
     last_media_at = None
+    last_ack_at = None
     with Picamera2() as camera:
         # Picamera2 RGB888 yields B,G,R bytes on little-endian Pi.
         camera.configure(camera.create_video_configuration(
@@ -153,11 +169,46 @@ def main():
             while not args.seconds or time.monotonic() - started < args.seconds:
                 before = time.monotonic()
                 ts = time.time()
+                active_day = args.experiment_day
+                if args.approved_config is not None:
+                    cinfo = cohort_mod.evaluate_cohort(args.approved_config)
+                    if cinfo['eligible_for_target'] and cinfo['day'] is not None:
+                        detector.day = int(cinfo['day'])
+                        if active_day is None:
+                            active_day = int(cinfo['day'])
                 frame = camera.capture_array('main')
                 result = detector.predict(frame)
                 now = time.monotonic()
-                msg = observation(result, ts, (now - before) * 1000, config_sha256=config_sha256)
+                msg = observation(
+                    result,
+                    ts,
+                    (now - before) * 1000,
+                    config_sha256=config_sha256,
+                    clumping_r_max=behavior_cfg['clumping_r_max'],
+                    dispersion_r_min=behavior_cfg['dispersion_r_min'],
+                )
                 run.add(msg, now)
+                if args.approved_config is not None and (last_ack_at is None or now - last_ack_at >= 5.0):
+                    import calibration_config
+                    try:
+                        calibration_config.write_worker_ack(
+                            args.approved_config,
+                            'vision',
+                            config_sha256=config_sha256,
+                            model_sha256=detector.digest,
+                            effective={
+                                'counting_threshold': detector.confidence,
+                                'iou': detector.iou,
+                                'lighting': detector.lighting_gates,
+                                'clumping_r_max': behavior_cfg['clumping_r_max'],
+                                'dispersion_r_min': behavior_cfg['dispersion_r_min'],
+                                'day': detector.day,
+                            },
+                            ts=ts,
+                        )
+                        last_ack_at = now
+                    except OSError:
+                        logging.exception('vision runtime ack write failed')
                 if exporter:
                     media_rel = None
                     if args.media_every > 0 and (last_media_at is None or now - last_media_at >= args.media_every):
@@ -167,7 +218,7 @@ def main():
                                 last_media_at = now
                         except Exception:
                             logging.exception('vision media save failed')
-                    exporter.write(ts, result, msg['latency_ms'], media=media_rel)
+                    exporter.write(ts, result, msg['latency_ms'], media=media_rel, experiment_day=active_day)
                 if client is not None:
                     client.publish(TOPIC, json.dumps(msg, allow_nan=False), retain=False)
                 if run.frames == 1 or run.frames % 100 == 0:

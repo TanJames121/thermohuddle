@@ -122,9 +122,10 @@ class SupervisoryBrainTests(unittest.TestCase):
         self.assertIn("CROWDING_RISK", ev["alerts"])
         self.assertIn("DRAFT_SUSPECTED", ev["alerts"])
 
-    def test_bounded_trim_dwell_rate_limit_and_negative_camera_decay(self):
+    def test_vision_and_audio_never_trim_or_override_sensor_control(self):
         brain = th_brain.SupervisoryBrain()
-        # 5 windows of HOT -> -0.5 C trim
+        brain.trim_c = 1.5
+        # 5 windows of HOT with full vision/audio support -> still strictly 0.0 trim
         for i in range(5):
             ev = brain.evaluate_window(
                 now=i * 30.0,
@@ -135,48 +136,13 @@ class SupervisoryBrainTests(unittest.TestCase):
                 valid_modalities={"thermal", "vision", "audio"},
                 max_cell_frac=0.15,
             )
-        self.assertEqual(ev["trim_c"], -0.5)
+        self.assertEqual(ev["trim_c"], 0.0)
+        self.assertEqual(ev["target_setpoint_c"], 34.0)
+        self.assertEqual(ev["confirmed_state"], "HOT")
+        self.assertEqual(ev["rule"], "P4_SCHEDULE")
 
-        # Within 10-min dwell -> blocked
-        ev_dwell = brain.evaluate_window(
-            now=300.0,
-            baseline_c=34.0,
-            candidate_state="HOT",
-            supports={"thermal": 0.9, "vision": 0.9, "audio": 0.8},
-            direction_votes={"thermal": -1, "vision": -1, "audio": -1},
-            valid_modalities={"thermal", "vision", "audio"},
-            max_cell_frac=0.15,
-        )
-        self.assertEqual(ev_dwell["trim_c"], -0.5)
-        self.assertEqual(ev_dwell["rule"], "DWELL_ACTIVE")
-
-        # After 600 s dwell -> second -0.5 C trim (total 1.0 C in trailing hour)
-        ev2 = brain.evaluate_window(
-            now=750.0,
-            baseline_c=34.0,
-            candidate_state="HOT",
-            supports={"thermal": 0.9, "vision": 0.9, "audio": 0.8},
-            direction_votes={"thermal": -1, "vision": -1, "audio": -1},
-            valid_modalities={"thermal", "vision", "audio"},
-            max_cell_frac=0.15,
-        )
-        self.assertEqual(ev2["trim_c"], -1.0)
-
-        # After another 600 s (still within 3600 s of first) -> blocked by 1 C/h rate limit
-        ev_rate = brain.evaluate_window(
-            now=1400.0,
-            baseline_c=34.0,
-            candidate_state="HOT",
-            supports={"thermal": 0.9, "vision": 0.9, "audio": 0.8},
-            direction_votes={"thermal": -1, "vision": -1, "audio": -1},
-            valid_modalities={"thermal", "vision", "audio"},
-            max_cell_frac=0.15,
-        )
-        self.assertEqual(ev_rate["trim_c"], -1.0)
-        self.assertEqual(ev_rate["rule"], "RATE_LIMITED")
-
-        # Camera lost -> negative trim decays linearly over 1800 s (not clamped to 0!)
-        brain.evaluate_window(
+        # Camera lost -> still 0.0 trim and uncertain advisory
+        ev_lost = brain.evaluate_window(
             now=2000.0,
             baseline_c=34.0,
             candidate_state="HOT",
@@ -185,16 +151,9 @@ class SupervisoryBrainTests(unittest.TestCase):
             valid_modalities={"thermal"},
             max_cell_frac=0.0,
         )
-        ev_mid = brain.evaluate_window(
-            now=2900.0,  # halfway (900 / 1800)
-            baseline_c=34.0,
-            candidate_state="HOT",
-            supports={"thermal": 0.9},
-            direction_votes={"thermal": -1},
-            valid_modalities={"thermal"},
-            max_cell_frac=0.0,
-        )
-        self.assertAlmostEqual(ev_mid["trim_c"], -0.5, places=3)
+        self.assertEqual(ev_lost["trim_c"], 0.0)
+        self.assertEqual(ev_lost["target_setpoint_c"], 34.0)
+        self.assertTrue(ev_lost["uncertain"])
 
 
 class DraftV2FixesTests(unittest.TestCase):

@@ -71,19 +71,21 @@ class Exporter:
             human_labels=None,
         )
 
-    def write(self, ts, data, latency_ms, env=None, *, media=None):
+    def write(self, ts, data, latency_ms, env=None, *, media=None, experiment_day=None):
         if self.base['stream'] == 'vision':
             meta = data['vision']
             valid = meta['available']
+            mapped = bool(meta['aruco_mapped'])
             pred = dict(
                 count=data['count'] if valid else None,
                 boxes=data['boxes'] if valid else None,
                 scored_boxes=data.get('scored_boxes') if valid else None,
+                scored_points_cm=data.get('scored_points_cm') if (valid and mapped) else None,
                 score_floor=data.get('score_floor'),
                 candidate_scores=data.get('candidate_scores') if valid else None,
                 lighting_ok=meta['lighting_ok'],
                 lighting_reason=meta['lighting_reason'],
-                mapped=meta['aruco_mapped'],
+                mapped=mapped,
                 quality=meta.get('quality'),
                 media=media,
             )
@@ -94,6 +96,7 @@ class Exporter:
                     'audio_class',
                     'audio_valid',
                     'fan_blanked',
+                    'chick_voice',
                     'cnn_available',
                     'cnn_probability',
                     'cnn_vote',
@@ -111,8 +114,11 @@ class Exporter:
             for k in ('ambient_temp_c', 'pv_c'):
                 v = env.get(k)
                 sensors[k] = v if type(v) in (int, float) and -40 < v < 85 else None
+        base_fields = dict(self.base)
+        if experiment_day is not None:
+            base_fields['experiment_day'] = int(experiment_day)
         record = dict(
-            self.base,
+            base_fields,
             utc=datetime.fromtimestamp(ts, timezone.utc).isoformat(),
             prediction=pred,
             sensors=sensors,

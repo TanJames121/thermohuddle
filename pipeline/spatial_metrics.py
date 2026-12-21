@@ -76,6 +76,47 @@ def clark_evans_r(
     return float(nnd_stats(pts)["mean_cm"] / expected_nnd_cm)
 
 
+def classify_spatial_state(
+    points_cm: Iterable[Sequence[float]],
+    *,
+    clumping_r_max: float = 0.75,
+    dispersion_r_min: float = 1.15,
+    width_cm: float = FLOOR_WIDTH_CM,
+    depth_cm: float = FLOOR_DEPTH_CM,
+) -> dict:
+    """Classify mapped physical-cm points into clumped/dispersed/normal using Clark-Evans R.
+
+    Shared exact contract with the calibration dashboard:
+    - Requires 3 <= n <= 12 mapped points (otherwise unavailable).
+    - clumped iff R < clumping_r_max
+    - dispersed iff R > dispersion_r_min
+    - normal otherwise
+    """
+    pts = _as_points(points_cm)
+    n = len(pts)
+    if n < 3 or n > 12:
+        return {
+            "available": False,
+            "n": n,
+            "clark_evans_r": None,
+            "clumped": None,
+            "dispersed": None,
+            "state": None,
+        }
+    r_val = round(clark_evans_r(pts, width_cm=width_cm, depth_cm=depth_cm), 4)
+    clumped = bool(r_val < float(clumping_r_max))
+    dispersed = bool(r_val > float(dispersion_r_min))
+    state = "clumped" if clumped else ("dispersed" if dispersed else "normal")
+    return {
+        "available": True,
+        "n": n,
+        "clark_evans_r": r_val,
+        "clumped": clumped,
+        "dispersed": dispersed,
+        "state": state,
+    }
+
+
 def ripleys_k_and_l(
     points: Iterable[Sequence[float]],
     radii_cm: Sequence[float] = (10.0, 20.0, 30.0),

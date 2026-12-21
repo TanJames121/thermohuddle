@@ -1,5 +1,6 @@
-"""Versioned, reversible, cycle-frozen calibration config management (thermohuddle.config.v2)."""
+"""Versioned, reversible, cycle-frozen calibration config management (v2 + v3)."""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -9,8 +10,11 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 
 SCHEMA = "thermohuddle.config.v2"
+SCHEMA_V3 = "thermohuddle.config.v3"
+SUPPORTED_SCHEMAS = (SCHEMA, SCHEMA_V3)
 DEFAULT_STATE_DIR = Path.home() / "thermohuddle-config"
 
 EYES_ONNX_SHA = "009da90b9b796c2e284ecf90510c5e63c5e3fd8c438d0e7e6fa4b2d501d5f363"
@@ -38,6 +42,12 @@ DEFAULT_EARS = {
     "quiet_floor_db": -55.0,
 }
 
+DEFAULT_BEHAVIOR = {
+    "clumping_r_max": 0.75,
+    "dispersion_r_min": 1.15,
+    "voice_ratio_min": 0.20,
+}
+
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _TOP_KEYS = {
@@ -54,6 +64,7 @@ _TOP_KEYS = {
     "ears",
     "baseline",
 }
+_TOP_KEYS_V3 = _TOP_KEYS | {"behavior"}
 _SOURCE_KEYS = {"cycle", "batch_sha256", "frames_labelled", "audio_windows_labelled"}
 _MODELS_KEYS = {"eyes_sha256", "ears_sha256"}
 _EYES_KEYS = {"counting_threshold", "iou", "lighting"}
@@ -66,6 +77,7 @@ _LIGHTING_KEYS = {
 }
 _EARS_KEYS = {"threshold", "vote_k", "vote_n", "fan_blank_s", "quiet_floor_db"}
 _BASELINE_KEYS = {"eyes_counting_threshold", "ears_threshold", "vote"}
+_BEHAVIOR_KEYS = {"clumping_r_max", "dispersion_r_min", "voice_ratio_min"}
 
 
 def _utc_now() -> str:
@@ -130,19 +142,73 @@ def _check_nonempty_str(val, label: str) -> str:
     return val.strip()
 
 
+def normalize_config_text(text: str) -> bytes:
+    """Normalize pasted/uploaded config text so CRLF and outer whitespace match exported bytes."""
+    if not isinstance(text, str):
+        raise ValueError("config text must be a string")
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        raise ValueError("config text is empty")
+    return (normalized + "\n").encode("utf-8")
+
+
+def _no_dup_object_pairs(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def loads_strict_json(raw: bytes | str):
+    """Parse JSON while rejecting duplicate keys and NaN/Infinity constants."""
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_no_dup_object_pairs,
+            parse_constant=_reject_constant,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON: {exc}") from exc
+
+
+def get_behavior_settings(cfg: dict) -> dict:
+    """Return effective behavior thresholds for v2 (defaults) or v3 configs."""
+    beh = cfg.get("behavior") if isinstance(cfg, dict) else None
+    if isinstance(beh, dict):
+        return {
+            "clumping_r_max": float(beh["clumping_r_max"]),
+            "dispersion_r_min": float(beh["dispersion_r_min"]),
+            "voice_ratio_min": float(beh["voice_ratio_min"]),
+        }
+    return dict(DEFAULT_BEHAVIOR)
+
+
 def validate(obj) -> None:
-    """Validate a thermohuddle.config.v2 dictionary; raise ValueError on any violation."""
-    _check_keys(obj, _TOP_KEYS, "config")
-    if obj["schema"] != SCHEMA:
-        raise ValueError(f"schema must be {SCHEMA!r}")
-    if not _is_int(obj["version"]) or obj["version"] < 1:
-        raise ValueError("version must be an integer >= 1")
+    """Validate a thermohuddle.config.v2 or thermohuddle.config.v3 dictionary."""
+    if not isinstance(obj, dict):
+        raise ValueError("config must be an object")
+    schema = obj.get("schema")
+    if schema not in SUPPORTED_SCHEMAS:
+        raise ValueError(f"schema must be {SCHEMA!r} or {SCHEMA_V3!r}")
+    is_v3 = schema == SCHEMA_V3
+    _check_keys(obj, _TOP_KEYS_V3 if is_v3 else _TOP_KEYS, "config")
+    if not _is_int(obj["version"]) or obj["version"] < (3 if is_v3 else 1):
+        raise ValueError("version must be an integer >= 3" if is_v3 else "version must be an integer >= 1")
     _check_sha(obj["parent_sha256"], "parent_sha256", allow_none=True)
     _check_utc(obj["created_utc"], "created_utc")
-    _check_nonempty_str(obj["approved_by"], "approved_by")
+    approver = _check_nonempty_str(obj["approved_by"], "approved_by")
+    if len(approver) > 60:
+        raise ValueError("approved_by must be <= 60 characters")
     _check_utc(obj["approved_utc"], "approved_utc")
-    if not isinstance(obj["note"], str):
-        raise ValueError("note must be a string")
+    if not isinstance(obj["note"], str) or len(obj["note"]) > 500:
+        raise ValueError("note must be a string <= 500 characters")
 
     src = obj["source"]
     _check_keys(src, _SOURCE_KEYS, "source")
@@ -191,6 +257,37 @@ def validate(obj) -> None:
         or not (_is_int(vote[0]) and _is_int(vote[1]) and 1 <= vote[0] <= vote[1] <= 10)
     ):
         raise ValueError("baseline.vote must be [k, n] integers with 1 <= k <= n <= 10")
+
+    if is_v3:
+        beh = obj["behavior"]
+        _check_keys(beh, _BEHAVIOR_KEYS, "behavior")
+        _check_range(beh["clumping_r_max"], 0.60, 0.90, "behavior.clumping_r_max")
+        _check_range(beh["dispersion_r_min"], 1.05, 1.35, "behavior.dispersion_r_min")
+        _check_range(beh["voice_ratio_min"], 0.05, 0.60, "behavior.voice_ratio_min")
+        if beh["clumping_r_max"] >= beh["dispersion_r_min"]:
+            raise ValueError("behavior.clumping_r_max must be < behavior.dispersion_r_min")
+
+
+def validate_reviewed_v3(obj) -> None:
+    """Strict validation for operator-imported reviewed Cycle 1 v3 configs."""
+    validate(obj)
+    if obj["schema"] != SCHEMA_V3:
+        raise ValueError(f"import requires reviewed schema {SCHEMA_V3!r} (got {obj['schema']!r})")
+    if obj["parent_sha256"] is None:
+        raise ValueError("reviewed v3 config must include parent_sha256")
+    src = obj["source"]
+    if src["cycle"] != 1:
+        raise ValueError("reviewed v3 config must come from real Cycle 1 (source.cycle == 1)")
+    if src["batch_sha256"] is None:
+        raise ValueError("reviewed v3 config must include source.batch_sha256")
+    if not (_is_int(src["frames_labelled"]) and src["frames_labelled"] >= 1):
+        raise ValueError("reviewed v3 config must have source.frames_labelled >= 1")
+    if not (_is_int(src["audio_windows_labelled"]) and src["audio_windows_labelled"] >= 1):
+        raise ValueError("reviewed v3 config must have source.audio_windows_labelled >= 1")
+    if obj["models"]["eyes_sha256"] != EYES_ONNX_SHA:
+        raise ValueError("models.eyes_sha256 does not match pinned YOLO11n ONNX digest")
+    if obj["models"]["ears_sha256"] != EARS_ONNX_SHA:
+        raise ValueError("models.ears_sha256 does not match pinned TinyDistressCNN ONNX digest")
 
 
 def make_baseline(*, by: str, note: str = "Initial baseline defaults before Cycle 1 search") -> dict:
@@ -329,67 +426,145 @@ def _check_not_frozen(lock: dict) -> None:
         )
 
 
+@contextmanager
+def state_lock(state_dir, timeout_s: float = 10.0):
+    """Cross-process exclusive lock for state_dir mutations (CLI + local operator API)."""
+    root = _ensure_state_dir(state_dir)
+    lock_file = root / ".state.lock"
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    fd = None
+    while True:
+        try:
+            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.write(fd, f"{os.getpid()} {time.time():.3f}\n".encode("utf-8"))
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise ValueError(f"state directory is busy (lock held: {lock_file})")
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(lock_file)
+        except OSError:
+            pass
+
+
+def worker_ack_path(state_dir, worker: str) -> Path:
+    if worker not in ("vision", "audio"):
+        raise ValueError("worker must be 'vision' or 'audio'")
+    return Path(state_dir).expanduser() / "runtime" / f"{worker}.ack.json"
+
+
+def write_worker_ack(
+    state_dir,
+    worker: str,
+    *,
+    config_sha256,
+    model_sha256: str,
+    effective: dict,
+    pid: int | None = None,
+    ts: float | None = None,
+) -> Path:
+    """Atomically record a fresh runtime acknowledgement after worker processing."""
+    path = worker_ack_path(state_dir, worker)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now_ts = float(time.time() if ts is None else ts)
+    payload = {
+        "worker": worker,
+        "pid": int(os.getpid() if pid is None else pid),
+        "ts": round(now_ts, 3),
+        "utc": datetime.fromtimestamp(now_ts, timezone.utc).isoformat(),
+        "config_sha256": config_sha256,
+        "model_sha256": model_sha256,
+        "effective": effective,
+    }
+    _atomic_write_json(path, payload)
+    return path
+
+
+def read_worker_ack(state_dir, worker: str) -> dict | None:
+    path = worker_ack_path(state_dir, worker)
+    if not path.is_file():
+        return None
+    try:
+        data = loads_strict_json(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("worker") != worker:
+        return None
+    return data
+
+
 def activate(state_dir, file_path, *, by: str) -> str:
     """Validate and activate a config file; returns its SHA-256."""
     actor = _check_nonempty_str(by, "by")
-    root = _ensure_state_dir(state_dir)
-    lock = _read_lock(root)
-    _check_not_frozen(lock)
-
     src = Path(file_path).expanduser()
     raw = src.read_bytes()
-    obj = json.loads(raw.decode("utf-8"))
+    obj = loads_strict_json(raw)
     validate(obj)
     sha = hashlib.sha256(raw).hexdigest()
 
-    version_path = root / "versions" / f"{sha}.json"
-    if not version_path.exists():
-        _atomic_write_bytes(version_path, raw)
-    elif hashlib.sha256(version_path.read_bytes()).hexdigest() != sha:
-        raise ValueError(f"stored version file corrupted for {sha}")
+    with state_lock(state_dir):
+        root = _ensure_state_dir(state_dir)
+        lock = _read_lock(root)
+        _check_not_frozen(lock)
 
-    _atomic_write_json(root / "active.json", {"sha": sha, "activated_utc": _utc_now()})
-    _append_history(root, action="activate", sha=sha, cycle=lock["cycle"], by=actor, reason=obj.get("note", ""))
+        version_path = root / "versions" / f"{sha}.json"
+        if not version_path.exists():
+            _atomic_write_bytes(version_path, raw)
+        elif hashlib.sha256(version_path.read_bytes()).hexdigest() != sha:
+            raise ValueError(f"stored version file corrupted for {sha}")
+
+        _atomic_write_json(root / "active.json", {"sha": sha, "activated_utc": _utc_now()})
+        _append_history(root, action="activate", sha=sha, cycle=lock["cycle"], by=actor, reason=obj.get("note", ""))
     return sha
 
 
 def rollback(state_dir, *, by: str) -> str:
     """Reactivate the previous distinct active SHA from history; refused when frozen."""
     actor = _check_nonempty_str(by, "by")
-    root = _ensure_state_dir(state_dir)
-    lock = _read_lock(root)
-    _check_not_frozen(lock)
+    with state_lock(state_dir):
+        root = _ensure_state_dir(state_dir)
+        lock = _read_lock(root)
+        _check_not_frozen(lock)
 
-    active = _read_active_meta(root)
-    if active is None:
-        raise ValueError("no active config to roll back from")
-    current_sha = active["sha"]
+        active = _read_active_meta(root)
+        if active is None:
+            raise ValueError("no active config to roll back from")
+        current_sha = active["sha"]
 
-    prev_sha = None
-    for entry in reversed(read_history(root)):
-        if entry.get("action") in ("activate", "rollback") and entry.get("sha") and entry["sha"] != current_sha:
-            prev_sha = entry["sha"]
-            break
-    if prev_sha is None:
-        raise ValueError("no previous config version in history to roll back to")
+        prev_sha = None
+        for entry in reversed(read_history(root)):
+            if entry.get("action") in ("activate", "rollback") and entry.get("sha") and entry["sha"] != current_sha:
+                prev_sha = entry["sha"]
+                break
+        if prev_sha is None:
+            raise ValueError("no previous config version in history to roll back to")
 
-    version_path = root / "versions" / f"{prev_sha}.json"
-    if not version_path.exists():
-        raise ValueError(f"previous version file missing: {prev_sha}")
-    raw = version_path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != prev_sha:
-        raise ValueError(f"previous version file hash mismatch: {prev_sha}")
-    validate(json.loads(raw.decode("utf-8")))
+        version_path = root / "versions" / f"{prev_sha}.json"
+        if not version_path.exists():
+            raise ValueError(f"previous version file missing: {prev_sha}")
+        raw = version_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != prev_sha:
+            raise ValueError(f"previous version file hash mismatch: {prev_sha}")
+        validate(loads_strict_json(raw))
 
-    _atomic_write_json(root / "active.json", {"sha": prev_sha, "activated_utc": _utc_now()})
-    _append_history(
-        root,
-        action="rollback",
-        sha=prev_sha,
-        cycle=lock["cycle"],
-        by=actor,
-        reason=f"rollback from {current_sha}",
-    )
+        _atomic_write_json(root / "active.json", {"sha": prev_sha, "activated_utc": _utc_now()})
+        _append_history(
+            root,
+            action="rollback",
+            sha=prev_sha,
+            cycle=lock["cycle"],
+            by=actor,
+            reason=f"rollback from {current_sha}",
+        )
     return prev_sha
 
 
@@ -463,7 +638,7 @@ def load_active(state_dir):
     actual_sha = hashlib.sha256(raw).hexdigest()
     if actual_sha != sha:
         raise ValueError(f"config file hash mismatch: expected {sha}, got {actual_sha}")
-    cfg = json.loads(raw.decode("utf-8"))
+    cfg = loads_strict_json(raw)
     validate(cfg)
     return cfg, sha, lock
 

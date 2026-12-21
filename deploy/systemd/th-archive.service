@@ -1,0 +1,12 @@
+[Unit]
+Description=ThermoHuddle Research Archive, Verified Drive Sync & Timelapse Tick
+After=network-online.target
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+WorkingDirectory=%h/thermohuddle
+ExecStart=%h/thermohuddle-ai-env/bin/python3 %h/thermohuddle/tools/research_archive.py --archive-dir %h/th-archive tick
+StandardOutput=journal
+StandardError=journal
